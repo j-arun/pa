@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -6,7 +7,9 @@ import type {
   ConversationTurn,
   PromptDomain,
   RatedThreadRecord,
+  ReportFeedbackStore,
 } from '../src/types/workbench.ts';
+import { normalizeReportFeedbackStore } from '../src/utils/dateFeedback.ts';
 import { resolveReportsDir } from './configStore.ts';
 
 const META_DIR_NAME = '.workbench-records';
@@ -75,6 +78,59 @@ function ensureReportsFolders(dir?: string): { root: string; metaDir: string } {
     fs.mkdirSync(metaDir, { recursive: true });
   }
   return { root, metaDir };
+}
+
+function getExternalFeedbackSidecarPath(metaDir: string, relPosixPath: string): string {
+  const hash = crypto.createHash('sha1').update(relPosixPath).digest('hex').slice(0, 20);
+  return path.join(metaDir, `file-feedback-${hash}.json`);
+}
+
+function readExternalFeedbackSidecar(
+  metaDir: string,
+  relPosixPath: string,
+): ReportFeedbackStore | undefined {
+  try {
+    const sidecarPath = getExternalFeedbackSidecarPath(metaDir, relPosixPath);
+    if (!fs.existsSync(sidecarPath)) return undefined;
+    const parsed = JSON.parse(fs.readFileSync(sidecarPath, 'utf-8')) as {
+      itemFeedback?: unknown;
+    };
+    return normalizeReportFeedbackStore(parsed?.itemFeedback ?? parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function writeExternalFeedbackSidecar(
+  metaDir: string,
+  relPosixPath: string,
+  itemFeedback: ReportFeedbackStore | undefined,
+): ReportFeedbackStore | undefined {
+  const normalized = normalizeReportFeedbackStore(itemFeedback);
+  const sidecarPath = getExternalFeedbackSidecarPath(metaDir, relPosixPath);
+  if (!normalized) {
+    if (fs.existsSync(sidecarPath)) {
+      try {
+        fs.unlinkSync(sidecarPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    return undefined;
+  }
+  fs.writeFileSync(
+    sidecarPath,
+    JSON.stringify(
+      {
+        relativePath: relPosixPath,
+        itemFeedback: normalized,
+      },
+      null,
+      2,
+    ),
+    'utf-8',
+  );
+  return normalized;
 }
 
 function normalizeMonthName(rawMonth?: string, fallbackDateIso?: string): string {
@@ -439,6 +495,11 @@ export function listStoredReports(
         }
       }
 
+      const parsedUserTurn = parsed.turns.find((t) => t.role === 'user');
+      const normalizedItemFeedback = normalizeReportFeedbackStore(
+        parsed.itemFeedback ?? parsedUserTurn?.itemFeedback,
+      );
+
       let finalRecord: RatedThreadRecord = {
         id: parsed.id,
         turns: parsed.turns,
@@ -449,6 +510,7 @@ export function listStoredReports(
         isExternalFile: false,
         isFinalized: Boolean(parsed.isFinalized),
         comment: parsed.comment,
+        ...(normalizedItemFeedback ? { itemFeedback: normalizedItemFeedback } : {}),
       };
 
       if (fs.existsSync(structuredHtmlPath)) {
@@ -521,6 +583,7 @@ export function listStoredReports(
       const fallbackScope: ConversationScope =
         inferred.scope ?? (fallbackAdapter === 'ollama' ? 'private' : 'public');
 
+      const sidecarFeedback = readExternalFeedbackSidecar(metaDir, relPosix);
       const syntheticUserTurn: ConversationTurn = {
         id: `${recordId}:user`,
         role: 'user',
@@ -533,6 +596,7 @@ export function listStoredReports(
         threadName: title,
         threadMonth: fallbackMonth,
         threadYear: fallbackYear,
+        ...(sidecarFeedback ? { itemFeedback: sidecarFeedback } : {}),
       };
       const syntheticAssistantTurn: ConversationTurn = {
         id: `${recordId}:html`,
@@ -553,6 +617,7 @@ export function listStoredReports(
         filePath: fullPath,
         relativePath: relPosix,
         isExternalFile: true,
+        ...(sidecarFeedback ? { itemFeedback: sidecarFeedback } : {}),
       });
     } catch {
       // Ignore unreadable HTML file
@@ -589,6 +654,7 @@ export function saveStoredReport(
 
   // Inspect existing metadata to find any previous HTML path so we can clean/move cleanly
   let prevHtmlPath: string | null = null;
+  let existingItemFeedback: ReportFeedbackStore | undefined;
   let fileName = record.fileName ? path.basename(record.fileName) : '';
   if (fs.existsSync(metaPath)) {
     try {
@@ -596,7 +662,9 @@ export function saveStoredReport(
         htmlFileName?: string;
         fileName?: string;
         relativePath?: string;
+        itemFeedback?: unknown;
       };
+      existingItemFeedback = normalizeReportFeedbackStore(existing.itemFeedback);
       if (existing.relativePath) {
         prevHtmlPath = safeResolveUnderRoot(root, existing.relativePath);
       } else if (existing.htmlFileName || existing.fileName) {
@@ -637,6 +705,10 @@ export function saveStoredReport(
   }
 
   const qTurn = record.turns.find((t) => t.role === 'user');
+  const resolvedItemFeedback =
+    record.itemFeedback !== undefined
+      ? normalizeReportFeedbackStore(record.itemFeedback)
+      : normalizeReportFeedbackStore(qTurn?.itemFeedback) ?? existingItemFeedback;
   const baseRecord: RatedThreadRecord = {
     ...record,
     fileName,
@@ -644,6 +716,7 @@ export function saveStoredReport(
     relativePath,
     isExternalFile: false,
     comment: record.comment ?? qTurn?.threadComment,
+    ...(resolvedItemFeedback ? { itemFeedback: resolvedItemFeedback } : {}),
   };
 
   const updatedRecord: RatedThreadRecord = htmlContent
@@ -753,6 +826,7 @@ export function deleteStoredReport(
     if (fullPath && fs.existsSync(fullPath)) {
       fs.unlinkSync(fullPath);
       pruneEmptyParentDirs(path.dirname(fullPath), root);
+      writeExternalFeedbackSidecar(metaDir, relTarget, undefined);
       return { deleted: true };
     }
     return { deleted: false };
@@ -819,6 +893,7 @@ export function getStoredReportById(
 export interface ReportMetadataUpdatePayload {
   name?: string;
   comment?: string;
+  itemFeedback?: ReportFeedbackStore;
   moveTarget?: {
     threadMonth: string;
     threadYear: number;
@@ -831,18 +906,21 @@ export function updateStoredReportMetadata(
   reportId: string,
   patch: ReportMetadataUpdatePayload,
   customReportsDir?: string,
+  layout: ReportFolderLayout = 'dev',
 ): {
   record: RatedThreadRecord;
 } | null {
   const { root, metaDir } = ensureReportsFolders(customReportsDir);
   const trimmedName = typeof patch.name === 'string' ? patch.name.trim() : undefined;
   const nextComment = typeof patch.comment === 'string' ? patch.comment.trim() : undefined;
+  const hasItemFeedbackPatch = patch.itemFeedback !== undefined;
 
   if (reportId.startsWith('file:')) {
     const oldRel = reportId.slice('file:'.length);
     const oldPath = safeResolveUnderRoot(root, oldRel);
     if (!oldPath || !fs.existsSync(oldPath)) return null;
 
+    const existingSidecar = readExternalFeedbackSidecar(metaDir, oldRel);
     const oldFileName = path.basename(oldPath);
     const ext = path.extname(oldFileName) || '.html';
     let nextFileName = oldFileName;
@@ -880,6 +958,16 @@ export function updateStoredReportMetadata(
     const isoTime = stat.mtime.toISOString();
     const relPosix = toPosixRelative(root, nextPath);
     const nextId = `file:${relPosix}`;
+    const nextFeedback = hasItemFeedbackPatch
+      ? writeExternalFeedbackSidecar(metaDir, relPosix, patch.itemFeedback)
+      : existingSidecar;
+    if (relPosix !== oldRel && existingSidecar) {
+      writeExternalFeedbackSidecar(metaDir, oldRel, undefined);
+      if (!hasItemFeedbackPatch) {
+        writeExternalFeedbackSidecar(metaDir, relPosix, existingSidecar);
+      }
+    }
+
     const inferred = parseFolderMetadataFromRelativePath(relPosix);
     const resolvedTitle = trimmedName || extractTitleFromHtml(htmlContent, nextFileName);
     const resolvedAdapter = patch.moveTarget?.adapterId ?? inferred.adapterId ?? 'gemini';
@@ -908,6 +996,7 @@ export function updateStoredReportMetadata(
       threadMonth: resolvedMonth,
       threadYear: resolvedYear,
       threadComment: nextComment,
+      ...(nextFeedback ? { itemFeedback: nextFeedback } : {}),
     };
     const syntheticAssistantTurn: ConversationTurn = {
       id: `${nextId}:html`,
@@ -930,6 +1019,7 @@ export function updateStoredReportMetadata(
         relativePath: relPosix,
         isExternalFile: true,
         comment: nextComment,
+        ...(nextFeedback ? { itemFeedback: nextFeedback } : {}),
       },
     };
   }
@@ -949,9 +1039,15 @@ export function updateStoredReportMetadata(
         : 'public'
       : undefined;
 
+    const nextFeedback = hasItemFeedbackPatch
+      ? normalizeReportFeedbackStore(patch.itemFeedback)
+      : normalizeReportFeedbackStore(
+          parsed.itemFeedback ?? parsed.turns.find((t) => t.role === 'user')?.itemFeedback,
+        );
+
     const updatedTurns = (parsed.turns || []).map((turn) => {
       if (turn.role === 'user') {
-        return {
+        const nextTurn: ConversationTurn = {
           ...turn,
           ...(trimmedName ? { threadName: trimmedName } : {}),
           ...(nextComment !== undefined ? { threadComment: nextComment } : {}),
@@ -966,6 +1062,14 @@ export function updateStoredReportMetadata(
               }
             : {}),
         };
+        if (hasItemFeedbackPatch) {
+          if (nextFeedback) {
+            nextTurn.itemFeedback = nextFeedback;
+          } else {
+            delete nextTurn.itemFeedback;
+          }
+        }
+        return nextTurn;
       }
       if (turn.role === 'assistant' && patch.moveTarget) {
         return {
@@ -980,11 +1084,16 @@ export function updateStoredReportMetadata(
     const updatedRecord: RatedThreadRecord = {
       ...parsed,
       turns: updatedTurns,
-      ratedAt: new Date().toISOString(),
+      ratedAt: trimmedName || patch.moveTarget ? new Date().toISOString() : parsed.ratedAt,
       ...(nextComment !== undefined ? { comment: nextComment } : {}),
     };
+    if (nextFeedback) {
+      updatedRecord.itemFeedback = nextFeedback;
+    } else {
+      delete updatedRecord.itemFeedback;
+    }
 
-    const saved = saveStoredReport(updatedRecord, customReportsDir);
+    const saved = saveStoredReport(updatedRecord, customReportsDir, undefined, layout);
     return { record: saved.record };
   } catch {
     return null;

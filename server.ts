@@ -405,10 +405,11 @@ async function startServer() {
   app.patch('/api/reports/:id', (req, res) => {
     try {
       const reportId = decodeURIComponent(req.params.id || '');
-      const { name, comment, moveTarget, reportsDir, mode } = req.body as {
+      const { name, comment, moveTarget, itemFeedback, reportsDir, mode } = req.body as {
         name?: string;
         comment?: string;
         moveTarget?: ReportMetadataUpdatePayload['moveTarget'];
+        itemFeedback?: ReportMetadataUpdatePayload['itemFeedback'];
         reportsDir?: string;
         mode?: string;
       };
@@ -421,12 +422,14 @@ async function startServer() {
           moveTarget.promptDomain &&
           moveTarget.adapterId,
       );
-      if (!hasName && !hasComment && !hasMove) {
+      const hasFeedback = Boolean(itemFeedback && typeof itemFeedback === 'object');
+      if (!hasName && !hasComment && !hasMove && !hasFeedback) {
         return res
           .status(400)
-          .json({ error: 'Provide a report name, comment, or move target.' });
+          .json({ error: 'Provide a report name, comment, feedback, or move target.' });
       }
       const isProductionReq = req.query.mode === 'production' || mode === 'production';
+      const layout: ReportFolderLayout = isProductionReq ? 'production' : 'dev';
       const explicitDir = typeof reportsDir === 'string' ? reportsDir.trim() : '';
       const targetDir = isProductionReq
         ? resolveEffectiveProdReportsDir(explicitDir)
@@ -437,8 +440,10 @@ async function startServer() {
           ...(hasName ? { name } : {}),
           ...(hasComment ? { comment } : {}),
           ...(hasMove ? { moveTarget } : {}),
+          ...(hasFeedback ? { itemFeedback } : {}),
         },
         targetDir,
+        layout,
       );
       if (!result) {
         return res.status(404).json({ error: 'Report not found on disk.' });

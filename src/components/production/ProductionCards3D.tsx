@@ -9,8 +9,10 @@ import {
   Heart,
   Home,
   Loader2,
+  Lock,
   MessageSquare,
   MessageSquarePlus,
+  Minus,
   Pause,
   Plus,
   RotateCcw,
@@ -24,7 +26,16 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { EventCardItem, PromptDomain } from '../../types/workbench';
+import type {
+  EventCardItem,
+  ItemFeedbackOutcome,
+  ItemOutcomeFeedback,
+  PromptDomain,
+} from '../../types/workbench';
+import {
+  evaluateDateWindowPassed,
+  getFeedbackOutcomeLabel,
+} from '../../utils/dateFeedback';
 import type { ReadOutSections } from '../../utils/eventParser';
 import {
   getMonthNameFromNumber,
@@ -40,9 +51,12 @@ interface ProductionCards3DProps {
   errorDetail?: string | null;
   questionText?: string;
   periodLabel?: string;
+  threadMonth?: string;
+  threadYear?: number;
   domain?: PromptDomain;
   providerAdapter?: 'gemini' | 'fable';
   isDarkTheme?: boolean;
+  onSaveCardFeedback?: (card: EventCardItem, feedback: ItemOutcomeFeedback) => void;
   canAskFollowUp?: boolean;
   isSpeakerEnabled?: boolean;
   isSpeakingSummary?: boolean;
@@ -591,9 +605,12 @@ export function ProductionCards3D({
   errorDetail,
   questionText,
   periodLabel,
+  threadMonth,
+  threadYear,
   domain,
   providerAdapter = 'gemini',
   isDarkTheme = true,
+  onSaveCardFeedback,
   canAskFollowUp = false,
   isSpeakerEnabled = true,
   isSpeakingSummary = false,
@@ -626,6 +643,11 @@ export function ProductionCards3D({
   // 60-second per-card in-place flip tracking: cardId -> expiry epoch ms
   const [flippedUntilMap, setFlippedUntilMap] = useState<Record<string, number>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [editingFeedbackCardId, setEditingFeedbackCardId] = useState<string | null>(null);
+  const [cardDrafts, setCardDrafts] = useState<
+    Record<string, { outcome?: ItemFeedbackOutcome; note: string }>
+  >({});
+  const [savedCardId, setSavedCardId] = useState<string | null>(null);
 
   const [isFollowUpOpen, setIsFollowUpOpen] = useState(false);
   const [followUpDraft, setFollowUpDraft] = useState('');
@@ -651,12 +673,23 @@ export function ProductionCards3D({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Reset stage local state cleanly whenever the report cards change
+  // Reset stage local state cleanly only when switching to a different report deck (not when feedback saves)
+  const cardDeckSignature = useMemo(
+    () =>
+      cards
+        .map((c) => `${c.id}|${c.title}|${c.when || c.dateRange || c.timeframe || ''}`)
+        .join('||'),
+    [cards],
+  );
+
   useEffect(() => {
     setCarouselStartIdx(0);
     setSelectedTimelineIdx(0);
     setFlippedUntilMap({});
-  }, [cards]);
+    setEditingFeedbackCardId(null);
+    setCardDrafts({});
+    setSavedCardId(null);
+  }, [cardDeckSignature]);
 
   // 1-second timer tick to update 60s countdown rings and auto-flip expired cards back to front
   const hasAnyFlippedCard = useMemo(
@@ -673,7 +706,11 @@ export function ProductionCards3D({
         let changed = false;
         const next: Record<string, number> = {};
         for (const [id, expiry] of Object.entries(prev)) {
-          if (expiry > current) {
+          if (editingFeedbackCardId === id) {
+            // Keep remaining seconds frozen while actively typing/editing feedback on this card
+            next[id] = expiry + 1000;
+            changed = true;
+          } else if (expiry > current) {
             next[id] = expiry;
           } else {
             changed = true;
@@ -683,7 +720,7 @@ export function ProductionCards3D({
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [hasAnyFlippedCard]);
+  }, [editingFeedbackCardId, hasAnyFlippedCard]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1562,8 +1599,9 @@ export function ProductionCards3D({
                     {visibleBottomCards.map(({ card, pct, fullWhenText }) => {
                       const expiry = flippedUntilMap[card.id] ?? 0;
                       const isFlipped = expiry > nowMs;
+                      const isEditingThisCard = editingFeedbackCardId === card.id;
                       const secondsLeft = isFlipped
-                        ? Math.max(1, Math.ceil((expiry - nowMs) / 1000))
+                        ? Math.max(1, Math.min(CARD_FLIP_DURATION_SEC, Math.ceil((expiry - nowMs) / 1000)))
                         : CARD_FLIP_DURATION_SEC;
                       const circumference = 2 * Math.PI * 10;
                       const ringOffset =
@@ -1575,6 +1613,64 @@ export function ProductionCards3D({
                         .replace(/^[\s·|/-]+|[\s·|/-]+$/g, '')
                         .trim();
 
+                      const dateEval = evaluateDateWindowPassed(fullWhenText, {
+                        periodLabel,
+                        threadMonth,
+                        threadYear,
+                      });
+                      const savedFeedback = card.feedback;
+                      const draftState = cardDrafts[card.id];
+                      const activeOutcome = draftState?.outcome ?? savedFeedback?.outcome;
+                      const activeNote =
+                        draftState?.note !== undefined
+                          ? draftState.note
+                          : (savedFeedback?.note ?? '');
+                      const hasFeedbackChanged =
+                        Boolean(activeOutcome) &&
+                        (activeOutcome !== savedFeedback?.outcome ||
+                          activeNote.trim() !== (savedFeedback?.note ?? '').trim());
+
+                      const renderFeedbackFrontBadge = () => {
+                        if (!savedFeedback) return null;
+                        const label = getFeedbackOutcomeLabel(savedFeedback.outcome);
+                        const styleClass =
+                          savedFeedback.outcome === 'yes'
+                            ? isDarkTheme
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                              : 'bg-emerald-500/15 text-emerald-800 border-emerald-500/40'
+                            : savedFeedback.outcome === 'partial'
+                              ? isDarkTheme
+                                ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                                : 'bg-amber-500/15 text-amber-800 border-amber-500/40'
+                              : isDarkTheme
+                                ? 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                                : 'bg-rose-500/15 text-rose-800 border-rose-500/40';
+                        return (
+                          <span
+                            title={`Feedback: ${label}${savedFeedback.note ? ` — ${savedFeedback.note}` : ''}`}
+                            className={`ml-auto inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${styleClass}`}
+                          >
+                            {savedFeedback.outcome === 'yes' ? (
+                              <Check className="w-2.5 h-2.5 shrink-0" strokeWidth={2.75} />
+                            ) : savedFeedback.outcome === 'partial' ? (
+                              <Minus className="w-2.5 h-2.5 shrink-0" strokeWidth={2.75} />
+                            ) : (
+                              <X className="w-2.5 h-2.5 shrink-0" strokeWidth={2.75} />
+                            )}
+                            <span>{label}</span>
+                          </span>
+                        );
+                      };
+
+                      const extendCardTimer = () => {
+                        const current = Date.now();
+                        setNowMs(current);
+                        setFlippedUntilMap((prev) => ({
+                          ...prev,
+                          [card.id]: current + CARD_FLIP_DURATION_SEC * 1000,
+                        }));
+                      };
+
                       return (
                         <motion.div
                           key={card.id}
@@ -1583,13 +1679,13 @@ export function ProductionCards3D({
                           animate={{ opacity: 1, x: 0, scale: 1 }}
                           exit={{ opacity: 0, x: -24, scale: 0.97 }}
                           transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-                          className="pa-flip-scene h-[204px] sm:h-[218px]"
+                          className="pa-flip-scene h-[218px] sm:h-[234px]"
                         >
                           <div
                             className="pa-flip-inner"
                             data-flipped={isFlipped ? 'true' : 'false'}
                           >
-                            {/* FRONT FACE: Blurred Domain Watermark + Points on Top + Weather-Style Centered % + Content & Timeline + Right Arrow Flip */}
+                            {/* FRONT FACE: Blurred Domain Watermark + Points on Top + Weather-Style Centered % + Content & Timeline + Saved Feedback Badge */}
                             <div
                               role="button"
                               tabIndex={0}
@@ -1641,7 +1737,7 @@ export function ProductionCards3D({
                                 </span>
                               </div>
 
-                              {/* Rest of the portion: Content + Timeline & Rating */}
+                              {/* Rest of the portion: Content + Timeline & Rating + Saved Badge */}
                               <div className="relative z-10 min-h-0 flex flex-col justify-end gap-1">
                                 {contentText && (
                                   <p
@@ -1652,9 +1748,9 @@ export function ProductionCards3D({
                                     {contentText}
                                   </p>
                                 )}
-                                {(fullWhenText || rawRatingLabel) && (
+                                {(fullWhenText || rawRatingLabel || savedFeedback) && (
                                   <div
-                                    className={`flex items-center gap-1.5 text-[11px] font-medium tabular-nums truncate ${
+                                    className={`flex items-center gap-1.5 text-[11px] font-medium tabular-nums min-w-0 ${
                                       isDarkTheme ? 'text-sky-200/90' : 'text-sky-800'
                                     }`}
                                   >
@@ -1669,23 +1765,33 @@ export function ProductionCards3D({
                                     {rawRatingLabel && (
                                       <span className="truncate opacity-85">{rawRatingLabel}</span>
                                     )}
+                                    {renderFeedbackFrontBadge()}
                                   </div>
                                 )}
                               </div>
                             </div>
 
-                            {/* BACK FACE: Transparent Theme Glass + Blurred Domain Watermark + "How it will happen" + 60s Auto-Flip Ring */}
+                            {/* BACK FACE: Transparent Theme Glass + Blurred Domain Watermark + "How it will happen" + "Did it happen?" + 60s Auto-Flip Ring */}
                             <div
                               role="button"
                               tabIndex={0}
-                              onClick={() => toggleCardFlip(card.id)}
+                              onClick={() => {
+                                if (editingFeedbackCardId === card.id) {
+                                  setEditingFeedbackCardId(null);
+                                }
+                                toggleCardFlip(card.id);
+                              }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
                                   toggleCardFlip(card.id);
                                 }
                               }}
-                              aria-label={`${card.title} explanation. Automatically flips back in ${secondsLeft} seconds.`}
+                              aria-label={`${card.title} explanation. ${
+                                isEditingThisCard
+                                  ? 'Auto-flip paused while editing feedback.'
+                                  : `Automatically flips back in ${secondsLeft} seconds.`
+                              }`}
                               className="pa-flip-face pa-flip-back pa-glass-card relative overflow-hidden rounded-[24px] p-3.5 sm:p-4 flex flex-col justify-between cursor-pointer text-left"
                             >
                               <BlurredDomainWatermark
@@ -1712,7 +1818,11 @@ export function ProductionCards3D({
                                 </div>
 
                                 <div
-                                  title={`Auto-flips back in ${secondsLeft}s`}
+                                  title={
+                                    isEditingThisCard
+                                      ? 'Auto-flip paused while typing'
+                                      : `Auto-flips back in ${secondsLeft}s`
+                                  }
                                   className="relative inline-flex items-center justify-center w-7 h-7 shrink-0"
                                 >
                                   <svg className="w-7 h-7 -rotate-90" viewBox="0 0 24 24">
@@ -1741,29 +1851,208 @@ export function ProductionCards3D({
                                       isDarkTheme ? 'text-amber-200' : 'text-slate-800'
                                     }`}
                                   >
-                                    {secondsLeft}s
+                                    {isEditingThisCard ? '❚❚' : `${secondsLeft}s`}
                                   </span>
                                 </div>
                               </div>
 
                               <div
-                                className="relative z-10 flex-1 min-h-0 overflow-y-auto fluent-scroll select-text pr-1"
+                                className="relative z-10 flex-1 min-h-0 overflow-y-auto fluent-scroll select-text pr-1 space-y-2.5"
                                 onClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => e.stopPropagation()}
                               >
-                                <div
-                                  className={`text-[10px] font-bold uppercase tracking-wider mb-0.5 ${
-                                    isDarkTheme ? 'text-sky-300' : 'text-sky-700'
-                                  }`}
-                                >
-                                  How it will happen
+                                <div>
+                                  <div
+                                    className={`text-[10px] font-bold uppercase tracking-wider mb-0.5 ${
+                                      isDarkTheme ? 'text-sky-300' : 'text-sky-700'
+                                    }`}
+                                  >
+                                    How it will happen
+                                  </div>
+                                  <p
+                                    className={`text-xs leading-relaxed whitespace-pre-line break-words ${
+                                      isDarkTheme ? 'text-slate-100/95' : 'text-slate-800'
+                                    }`}
+                                  >
+                                    {card.how || card.summary}
+                                  </p>
                                 </div>
-                                <p
-                                  className={`text-xs leading-relaxed whitespace-pre-line break-words ${
-                                    isDarkTheme ? 'text-slate-100/95' : 'text-slate-800'
+
+                                <div
+                                  className={`pt-2 border-t ${
+                                    isDarkTheme ? 'border-white/12' : 'border-slate-900/10'
                                   }`}
                                 >
-                                  {card.how || card.summary}
-                                </p>
+                                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                                    <span
+                                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                                        isDarkTheme ? 'text-amber-300' : 'text-amber-700'
+                                      }`}
+                                    >
+                                      Did it happen?
+                                    </span>
+                                    {savedCardId === card.id && (
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-[10px] font-semibold ${
+                                          isDarkTheme ? 'text-emerald-300' : 'text-emerald-700'
+                                        }`}
+                                      >
+                                        <Check className="w-3 h-3" />
+                                        Saved
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {dateEval.isPassed ? (
+                                    <div className="space-y-2">
+                                      <div
+                                        role="radiogroup"
+                                        aria-label="Did this event happen?"
+                                        className={`grid grid-cols-3 gap-1 p-0.5 rounded-lg border ${
+                                          isDarkTheme
+                                            ? 'bg-slate-950/50 border-white/12'
+                                            : 'bg-white/60 border-slate-300/80'
+                                        }`}
+                                      >
+                                        {(['yes', 'partial', 'no'] as const).map((option) => {
+                                          const selected = activeOutcome === option;
+                                          const label = getFeedbackOutcomeLabel(option);
+                                          const activeClasses =
+                                            option === 'yes'
+                                              ? isDarkTheme
+                                                ? 'bg-emerald-500/28 text-emerald-100 border-emerald-400/60'
+                                                : 'bg-emerald-600 text-white border-emerald-600'
+                                              : option === 'partial'
+                                                ? isDarkTheme
+                                                  ? 'bg-amber-500/28 text-amber-100 border-amber-400/60'
+                                                  : 'bg-amber-500 text-white border-amber-500'
+                                                : isDarkTheme
+                                                  ? 'bg-rose-500/28 text-rose-100 border-rose-400/60'
+                                                  : 'bg-rose-600 text-white border-rose-600';
+                                          return (
+                                            <button
+                                              key={option}
+                                              type="button"
+                                              role="radio"
+                                              aria-checked={selected}
+                                              onClick={() => {
+                                                extendCardTimer();
+                                                setCardDrafts((prev) => ({
+                                                  ...prev,
+                                                  [card.id]: {
+                                                    outcome: option,
+                                                    note:
+                                                      prev[card.id]?.note !== undefined
+                                                        ? prev[card.id].note
+                                                        : (savedFeedback?.note ?? ''),
+                                                  },
+                                                }));
+                                              }}
+                                              className={`px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                                selected
+                                                  ? activeClasses
+                                                  : isDarkTheme
+                                                    ? 'border-transparent text-slate-300 hover:bg-white/10'
+                                                    : 'border-transparent text-slate-700 hover:bg-slate-900/5'
+                                              }`}
+                                            >
+                                              {label}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+
+                                      <textarea
+                                        rows={2}
+                                        value={activeNote}
+                                        onFocus={() => {
+                                          setEditingFeedbackCardId(card.id);
+                                          extendCardTimer();
+                                        }}
+                                        onBlur={() => {
+                                          setEditingFeedbackCardId((prev) =>
+                                            prev === card.id ? null : prev,
+                                          );
+                                        }}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setCardDrafts((prev) => ({
+                                            ...prev,
+                                            [card.id]: {
+                                              outcome: activeOutcome,
+                                              note: val,
+                                            },
+                                          }));
+                                        }}
+                                        placeholder="What actually happened or how did you feel?"
+                                        className={`w-full resize-none rounded-xl border px-2.5 py-1.5 text-[11px] leading-snug focus:outline-none ${
+                                          isDarkTheme
+                                            ? 'border-white/15 bg-slate-950/55 text-slate-100 placeholder:text-slate-400 focus:border-sky-400'
+                                            : 'border-slate-300/90 bg-white/85 text-slate-900 placeholder:text-slate-500 focus:border-sky-500'
+                                        }`}
+                                      />
+
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span
+                                          className={`text-[10px] truncate ${
+                                            isDarkTheme ? 'text-slate-400' : 'text-slate-500'
+                                          }`}
+                                        >
+                                          {activeOutcome
+                                            ? hasFeedbackChanged
+                                              ? 'Ready to save'
+                                              : 'Feedback recorded'
+                                            : 'Select Yes, Partial, or No'}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={!activeOutcome || !onSaveCardFeedback}
+                                          onClick={() => {
+                                            if (!activeOutcome || !onSaveCardFeedback) return;
+                                            onSaveCardFeedback(card, {
+                                              outcome: activeOutcome,
+                                              note: activeNote.trim(),
+                                              updatedAt: new Date().toISOString(),
+                                            });
+                                            setSavedCardId(card.id);
+                                            setEditingFeedbackCardId((prev) =>
+                                              prev === card.id ? null : prev,
+                                            );
+                                            extendCardTimer();
+                                            window.setTimeout(() => {
+                                              setSavedCardId((prev) =>
+                                                prev === card.id ? null : prev,
+                                              );
+                                            }, 2000);
+                                          }}
+                                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                            activeOutcome && onSaveCardFeedback
+                                              ? 'bg-sky-600 hover:bg-sky-500 text-white cursor-pointer'
+                                              : isDarkTheme
+                                                ? 'bg-white/10 text-slate-400 cursor-not-allowed'
+                                                : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                          }`}
+                                        >
+                                          <Check className="w-3 h-3" />
+                                          <span>Save</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      className={`flex items-center gap-1.5 text-[11px] ${
+                                        isDarkTheme ? 'text-slate-400' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      <Lock className="w-3 h-3 shrink-0 opacity-80" />
+                                      <span>
+                                        {dateEval.endDateLabel
+                                          ? `Available after ${dateEval.endDateLabel}`
+                                          : 'Available after this date passes'}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </div>

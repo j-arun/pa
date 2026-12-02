@@ -36,6 +36,19 @@ export type EventCardIconType =
   | 'coins'
   | 'scales';
 
+export type ItemFeedbackOutcome = 'yes' | 'partial' | 'no';
+
+export interface ItemOutcomeFeedback {
+  outcome: ItemFeedbackOutcome;
+  note: string;
+  updatedAt: string;
+}
+
+export interface ReportFeedbackStore {
+  events: Record<string, ItemOutcomeFeedback>;
+  watchOuts: Record<string, ItemOutcomeFeedback>;
+}
+
 export interface EventCardItem {
   id: string;
   title: string;
@@ -48,6 +61,7 @@ export interface EventCardItem {
   probability?: string;
   how?: string;
   icon: EventCardIconType;
+  feedback?: ItemOutcomeFeedback;
 }
 
 export interface CarefulDateItem {
@@ -56,6 +70,7 @@ export interface CarefulDateItem {
   date: string;
   note: string;
   severity?: 'high' | 'caution' | 'watch';
+  feedback?: ItemOutcomeFeedback;
 }
 
 export interface ConversationTurn {
@@ -70,6 +85,7 @@ export interface ConversationTurn {
   threadRating?: ThreadRating;
   threadComment?: string;
   isFinalized?: boolean;
+  itemFeedback?: ReportFeedbackStore;
   systemInstruction?: string;
   cachedContext?: string;
   privateSystemInstruction?: string;
@@ -107,6 +123,7 @@ export interface RatedThreadRecord {
   isExternalFile?: boolean;
   isFinalized?: boolean;
   comment?: string;
+  itemFeedback?: ReportFeedbackStore;
 }
 
 export interface OllamaModelInfo {

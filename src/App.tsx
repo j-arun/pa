@@ -44,13 +44,21 @@ import type {
   ConversationScope,
   ConversationTurn,
   EventCardItem,
+  ItemOutcomeFeedback,
   LlmContextLogEntry,
   LlmContextTelemetry,
   PromptDomain,
   PublicAdapterId,
   RatedThreadRecord,
+  ReportFeedbackStore,
   WorkbenchSettings,
 } from './types/workbench';
+import {
+  createEmptyReportFeedbackStore,
+  getEventFeedbackKey,
+  getWatchOutFeedbackKey,
+  normalizeReportFeedbackStore,
+} from './utils/dateFeedback';
 import {
   DEFAULT_SETTINGS,
   PROD_RATED_THREADS_KEY,
@@ -1478,9 +1486,127 @@ export default function App() {
     ? 'public'
     : (activeThreadScope ?? scope);
 
-  const activeProductionReportId = useMemo(
-    () => turns.find((t) => t.role === 'user')?.id ?? null,
+  const activeProductionRootTurn = useMemo(
+    () => turns.find((t) => t.role === 'user') ?? null,
     [turns],
+  );
+
+  const activeProductionReportRecord = useMemo(() => {
+    const rootId = activeProductionRootTurn?.id;
+    if (!rootId) return null;
+    return (
+      ratedThreads.find(
+        (r) => r.id === rootId || r.turns.some((t) => t.role === 'user' && t.id === rootId),
+      ) ?? null
+    );
+  }, [activeProductionRootTurn, ratedThreads]);
+
+  const activeProductionReportId =
+    activeProductionReportRecord?.id ?? activeProductionRootTurn?.id ?? null;
+
+  const activeProductionFeedbackStore = useMemo<ReportFeedbackStore | undefined>(() => {
+    return (
+      normalizeReportFeedbackStore(activeProductionReportRecord?.itemFeedback) ??
+      normalizeReportFeedbackStore(activeProductionRootTurn?.itemFeedback)
+    );
+  }, [activeProductionReportRecord, activeProductionRootTurn]);
+
+  const handleSaveProductionItemFeedback = useCallback(
+    async (
+      kind: 'event' | 'watchOut',
+      itemKey: string,
+      feedback: ItemOutcomeFeedback,
+    ) => {
+      const targetId = activeProductionReportId;
+      if (!targetId || !itemKey) return;
+
+      const baseStore =
+        normalizeReportFeedbackStore(
+          activeProductionReportRecord?.itemFeedback ??
+            activeProductionRootTurn?.itemFeedback,
+        ) ?? createEmptyReportFeedbackStore();
+
+      const nextStore: ReportFeedbackStore = {
+        events:
+          kind === 'event'
+            ? { ...baseStore.events, [itemKey]: feedback }
+            : { ...baseStore.events },
+        watchOuts:
+          kind === 'watchOut'
+            ? { ...baseStore.watchOuts, [itemKey]: feedback }
+            : { ...baseStore.watchOuts },
+      };
+
+      const updatedTurns = turns.map((turn, idx) =>
+        idx === turns.findIndex((t) => t.role === 'user') ||
+        turn.id === activeProductionRootTurn?.id
+          ? { ...turn, itemFeedback: nextStore }
+          : turn,
+      );
+
+      setTurns(updatedTurns);
+      setRatedThreads((previous) =>
+        previous.map((item) =>
+          item.id === targetId ||
+          item.turns.some((t) => t.role === 'user' && t.id === activeProductionRootTurn?.id)
+            ? {
+                ...item,
+                itemFeedback: nextStore,
+                turns: item.turns.map((turn) =>
+                  turn.role === 'user' ? { ...turn, itemFeedback: nextStore } : turn,
+                ),
+              }
+            : item,
+        ),
+      );
+
+      const prodDir = (settingsRef.current.prodReportsDir || '').trim();
+      try {
+        const res = await fetch(
+          `/api/reports/${encodeURIComponent(targetId)}?mode=production`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'production',
+              ...(prodDir ? { reportsDir: prodDir } : {}),
+              itemFeedback: nextStore,
+            }),
+          },
+        );
+        if (res.status === 404 && !targetId.startsWith('file:')) {
+          const fallbackRecord: RatedThreadRecord = {
+            id: targetId,
+            turns: updatedTurns,
+            ratedAt: activeProductionRootTurn?.timestamp || new Date().toISOString(),
+            isFinalized: Boolean(activeProductionRootTurn?.isFinalized),
+            itemFeedback: nextStore,
+          };
+          void syncReportToDisk(fallbackRecord);
+          return;
+        }
+        if (res.ok) {
+          const payload = (await res.json().catch(() => null)) as {
+            record?: RatedThreadRecord;
+          } | null;
+          if (payload?.record) {
+            const savedRecord = payload.record;
+            setRatedThreads((previous) =>
+              previous.map((item) => (item.id === targetId ? savedRecord : item)),
+            );
+          }
+        }
+      } catch {
+        // Session state & localStorage already updated
+      }
+    },
+    [
+      activeProductionReportId,
+      activeProductionReportRecord,
+      activeProductionRootTurn,
+      syncReportToDisk,
+      turns,
+    ],
   );
 
   const hasReportForRightPane =
@@ -1825,6 +1951,7 @@ export default function App() {
     const seen = new Set<string>();
     const sourceTurns = (!isProductionApp ? activeReportRecord?.turns : undefined) ?? turns;
     const rootQ = sourceTurns.find((t) => t.role === 'user');
+    const feedbackStore = isProductionApp ? activeProductionFeedbackStore : undefined;
 
     for (const turn of sourceTurns) {
       if (turn.role !== 'assistant') continue;
@@ -1848,11 +1975,17 @@ export default function App() {
         const dedupeKey = `${cd.domain.toLowerCase()}|${cd.date.toLowerCase()}|${cd.note.toLowerCase()}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
-        items.push({ ...cd, id: `${turn.id}-${cd.id}` });
+        const fbKey = getWatchOutFeedbackKey(cd);
+        const savedFeedback = feedbackStore?.watchOuts?.[fbKey] ?? cd.feedback;
+        items.push({
+          ...cd,
+          id: `${turn.id}-${cd.id}`,
+          ...(savedFeedback ? { feedback: savedFeedback } : {}),
+        });
       }
     }
     return items;
-  }, [activeReportRecord, isProductionApp, turns]);
+  }, [activeProductionFeedbackStore, activeReportRecord, isProductionApp, turns]);
 
   const productionStageData = useMemo(() => {
     const userTurns = turns.filter((t) => t.role === 'user');
@@ -1883,6 +2016,11 @@ export default function App() {
             : [];
       return raw
         .map((evt, idx) => normalizeEventCardItem(evt, idx))
+        .map((evt) => {
+          const fbKey = getEventFeedbackKey(evt);
+          const savedFeedback = activeProductionFeedbackStore?.events?.[fbKey] ?? evt.feedback;
+          return savedFeedback ? { ...evt, feedback: savedFeedback } : evt;
+        })
         .map((evt, idx) => ({ evt, idx, score: getEventRatingSortScore(evt) }))
         .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
         .map((entry) => entry.evt);
@@ -1948,7 +2086,7 @@ export default function App() {
       isWaitingForReply,
       errorDetail,
     };
-  }, [isSending, turns]);
+  }, [activeProductionFeedbackStore, isSending, turns]);
 
   const activeCarefulPeriodLabel = useMemo(() => {
     const sourceTurns = activeReportRecord?.turns ?? turns;
@@ -3185,6 +3323,8 @@ export default function App() {
                 errorDetail={productionStageData.errorDetail}
                 questionText={productionStageData.latestUserTurn?.content}
                 periodLabel={activeCarefulPeriodLabel}
+                threadMonth={activeProductionRootTurn?.threadMonth}
+                threadYear={activeProductionRootTurn?.threadYear}
                 domain={
                   productionStageData.latestUserTurn?.promptDomain ??
                   turns.find((t) => t.role === 'user')?.promptDomain
@@ -3198,6 +3338,13 @@ export default function App() {
                   return settings.publicLlm.activeAdapter === 'fable' ? 'fable' : 'gemini';
                 })()}
                 isDarkTheme={isProdDarkTheme}
+                onSaveCardFeedback={(card, feedback) =>
+                  void handleSaveProductionItemFeedback(
+                    'event',
+                    getEventFeedbackKey(card),
+                    feedback,
+                  )
+                }
                 canAskFollowUp={
                   !isSending &&
                   !productionStageData.isWaitingForReply &&
@@ -3423,7 +3570,16 @@ export default function App() {
                 <ProductionTimelinePanel
                   carefulDates={activeCarefulDates}
                   periodLabel={activeCarefulPeriodLabel}
+                  threadMonth={activeProductionRootTurn?.threadMonth}
+                  threadYear={activeProductionRootTurn?.threadYear}
                   isDarkTheme={isProdDarkTheme}
+                  onSaveWatchOutFeedback={(item, feedback) =>
+                    void handleSaveProductionItemFeedback(
+                      'watchOut',
+                      getWatchOutFeedbackKey(item),
+                      feedback,
+                    )
+                  }
                   onClose={() => setIsContextRailOpen(false)}
                 />
               ) : (
