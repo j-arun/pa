@@ -65,6 +65,7 @@ export interface WatchOutSyncPayloadItem {
   endIso: string;
   allDay: boolean;
   severity: 'high' | 'caution' | 'watch';
+  highPriority?: boolean;
   domain: string;
   providerLabel: string;
   rawDateLabel: string;
@@ -81,6 +82,8 @@ export interface ReminderCardSyncPayloadItem {
   providerLabel: string;
   whenLabel: string;
   probabilityLabel: string;
+  rawTitle?: string;
+  rawHowText?: string;
 }
 
 export interface AppleSyncFallbackPayload {
@@ -113,14 +116,25 @@ function getProviderDisplayName(adapterId?: string, scope?: string): string {
   return scope === 'private' ? 'Local' : 'Gemini';
 }
 
-interface ProviderCalendarStyle {
+export interface ProviderCalendarStyle {
   targetName: string;
   hexColor8: string;
   hexColor6: string;
   rgbFloat: [number, number, number];
 }
 
-function resolveProviderCalendarStyle(providerLabel: string): ProviderCalendarStyle | null {
+export const CONSENSUS_CALENDAR_NAME = 'Consensus';
+
+export const CONSENSUS_CALENDAR_STYLE: ProviderCalendarStyle = {
+  targetName: CONSENSUS_CALENDAR_NAME,
+  hexColor8: '#FF3B30FF',
+  hexColor6: '#FF3B30',
+  rgbFloat: [1.0, 0.231, 0.188],
+};
+
+export function resolveProviderCalendarStyle(
+  providerLabel: string,
+): ProviderCalendarStyle | null {
   const lower = providerLabel.trim().toLowerCase();
   if (lower === 'gemini') {
     return {
@@ -137,6 +151,9 @@ function resolveProviderCalendarStyle(providerLabel: string): ProviderCalendarSt
       hexColor6: '#007AFF',
       rgbFloat: [0.0, 0.478, 1.0],
     };
+  }
+  if (lower === 'consensus') {
+    return CONSENSUS_CALENDAR_STYLE;
   }
   return null;
 }
@@ -728,6 +745,8 @@ export function buildSyncItemsFromReport(
       providerLabel,
       whenLabel,
       probabilityLabel,
+      rawTitle: card.title.trim(),
+      rawHowText: howText,
     };
   });
 
@@ -738,6 +757,768 @@ export function buildSyncItemsFromReport(
     watchOutEvents,
     reminderCards,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Provider Consensus Engine (Gemini + Fable -> Red "Consensus" Calendar & List)
+// ---------------------------------------------------------------------------
+
+const CONSENSUS_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'that',
+  'this',
+  'your',
+  'you',
+  'may',
+  'can',
+  'will',
+  'into',
+  'over',
+  'near',
+  'during',
+  'around',
+  'between',
+  'through',
+  'about',
+  'avoid',
+  'care',
+  'careful',
+  'exercise',
+  'extra',
+  'watch',
+  'caution',
+  'high',
+  'risk',
+  'window',
+  'period',
+  'time',
+  'days',
+  'day',
+  'month',
+  'week',
+  'make',
+  'making',
+  'take',
+  'taking',
+  'keep',
+  'stay',
+  'have',
+  'has',
+  'being',
+  'been',
+  'more',
+  'most',
+  'very',
+  'some',
+  'any',
+  'all',
+  'not',
+  'but',
+  'when',
+  'while',
+  'how',
+  'what',
+  'likely',
+  'possible',
+  'potential',
+  'probable',
+  'probability',
+  'could',
+  'might',
+  'should',
+  'career',
+  'family',
+  'finance',
+  'love',
+  'health',
+  'litigation',
+  'general',
+  'gemini',
+  'fable',
+]);
+
+const CONCEPT_SYNONYM_MAP: Record<string, string> = {
+  promotion: 'advancement',
+  promotions: 'advancement',
+  promote: 'advancement',
+  promoted: 'advancement',
+  raise: 'compensation',
+  raises: 'compensation',
+  salary: 'compensation',
+  pay: 'compensation',
+  bonus: 'compensation',
+  bonuses: 'compensation',
+  appraisal: 'compensation',
+  appraisals: 'compensation',
+  increment: 'compensation',
+  income: 'compensation',
+  earnings: 'compensation',
+  recognition: 'recognition',
+  praise: 'recognition',
+  appreciation: 'recognition',
+  award: 'recognition',
+  credit: 'recognition',
+  breakthrough: 'recognition',
+  milestone: 'recognition',
+  visibility: 'recognition',
+  job: 'role_change',
+  role: 'role_change',
+  offer: 'role_change',
+  offers: 'role_change',
+  interview: 'role_change',
+  interviews: 'role_change',
+  hiring: 'role_change',
+  recruitment: 'role_change',
+  opportunity: 'opportunity',
+  opportunities: 'opportunity',
+  lead: 'opportunity',
+  leads: 'opportunity',
+  contract: 'agreement',
+  contracts: 'agreement',
+  agreement: 'agreement',
+  agreements: 'agreement',
+  sign: 'agreement',
+  signing: 'agreement',
+  document: 'agreement',
+  documents: 'agreement',
+  paperwork: 'agreement',
+  legal: 'legal',
+  lawsuit: 'legal',
+  court: 'legal',
+  attorney: 'legal',
+  lawyer: 'legal',
+  hearing: 'legal',
+  filing: 'legal',
+  dispute: 'conflict',
+  argument: 'conflict',
+  arguments: 'conflict',
+  conflict: 'conflict',
+  conflicts: 'conflict',
+  tension: 'conflict',
+  tensions: 'conflict',
+  friction: 'conflict',
+  clash: 'conflict',
+  disagreement: 'conflict',
+  confrontation: 'conflict',
+  impulsive: 'haste',
+  hasty: 'haste',
+  rash: 'haste',
+  rush: 'haste',
+  rushing: 'haste',
+  sudden: 'haste',
+  overreact: 'haste',
+  overreacting: 'haste',
+  spend: 'expense',
+  spending: 'expense',
+  overspend: 'expense',
+  overspending: 'expense',
+  expense: 'expense',
+  expenses: 'expense',
+  cost: 'expense',
+  costs: 'expense',
+  purchase: 'expense',
+  buying: 'expense',
+  budget: 'expense',
+  investment: 'finance_move',
+  investments: 'finance_move',
+  invest: 'finance_move',
+  speculative: 'finance_move',
+  trading: 'finance_move',
+  stock: 'finance_move',
+  stocks: 'finance_move',
+  loan: 'finance_move',
+  debt: 'finance_move',
+  boss: 'stakeholder',
+  manager: 'stakeholder',
+  leadership: 'stakeholder',
+  supervisor: 'stakeholder',
+  client: 'stakeholder',
+  clients: 'stakeholder',
+  colleague: 'stakeholder',
+  colleagues: 'stakeholder',
+  coworker: 'stakeholder',
+  team: 'stakeholder',
+  partner: 'partner',
+  spouse: 'partner',
+  relationship: 'partner',
+  marriage: 'partner',
+  romance: 'partner',
+  romantic: 'partner',
+  dating: 'partner',
+  communication: 'communication',
+  communicate: 'communication',
+  email: 'communication',
+  emails: 'communication',
+  message: 'communication',
+  messages: 'communication',
+  misunderstanding: 'communication',
+  misunderstandings: 'communication',
+  conversation: 'communication',
+  meeting: 'meeting',
+  meetings: 'meeting',
+  presentation: 'meeting',
+  review: 'meeting',
+  reviews: 'meeting',
+  discussion: 'meeting',
+  negotiation: 'meeting',
+  negotiations: 'meeting',
+  delay: 'delay',
+  delays: 'delay',
+  delayed: 'delay',
+  postpone: 'delay',
+  postponed: 'delay',
+  reschedule: 'delay',
+  stalled: 'delay',
+  obstacle: 'delay',
+  obstacles: 'delay',
+  travel: 'travel',
+  trip: 'travel',
+  trips: 'travel',
+  journey: 'travel',
+  flight: 'travel',
+  commute: 'travel',
+  relocation: 'travel',
+  fatigue: 'wellness',
+  exhaustion: 'wellness',
+  burnout: 'wellness',
+  stress: 'wellness',
+  sleep: 'wellness',
+  rest: 'wellness',
+  headache: 'wellness',
+  strain: 'wellness',
+  illness: 'wellness',
+  injury: 'wellness',
+  immunity: 'wellness',
+  diet: 'wellness',
+  energy: 'wellness',
+};
+
+const NEGATIVE_POLARITY_REGEX =
+  /\b(avoid|caution|warning|delay|delays|delayed|conflict|tension|friction|dispute|strain|fatigue|burnout|stress|expense|overspend|setback|loss|obstacle|rejection|misunderstanding|risk|risky|impulsive|hasty)\b/i;
+
+const POSITIVE_POLARITY_REGEX =
+  /\b(gain|gains|promotion|bonus|raise|offer|recognition|breakthrough|success|approval|harmony|support|opportunity|growth|profit|reward|progress|clarity|settlement|resolution)\b/i;
+
+function extractConceptTokens(raw: string): Set<string> {
+  const tokens = new Set<string>();
+  const words = (raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !CONSENSUS_STOPWORDS.has(w));
+  for (const w of words) {
+    const mapped = CONCEPT_SYNONYM_MAP[w] ?? w.replace(/(?:ing|ed|es|s)$/, '');
+    if (mapped.length >= 3 && !CONSENSUS_STOPWORDS.has(mapped)) {
+      tokens.add(mapped);
+    }
+  }
+  return tokens;
+}
+
+function countSharedConcepts(a: Set<string>, b: Set<string>): number {
+  let shared = 0;
+  for (const tok of a) {
+    if (b.has(tok)) shared++;
+  }
+  return shared;
+}
+
+function getPolarity(raw: string): 'positive' | 'negative' | 'neutral' {
+  const hasNeg = NEGATIVE_POLARITY_REGEX.test(raw);
+  const hasPos = POSITIVE_POLARITY_REGEX.test(raw);
+  if (hasNeg && !hasPos) return 'negative';
+  if (hasPos && !hasNeg) return 'positive';
+  return 'neutral';
+}
+
+function toDayIndex(dt: Date): number {
+  return Math.floor(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()) / 86400000);
+}
+
+function dayIndexToLocalDate(dayIdx: number, hours = 0, minutes = 0): Date {
+  const utcDt = new Date(dayIdx * 86400000);
+  return new Date(
+    utcDt.getUTCFullYear(),
+    utcDt.getUTCMonth(),
+    utcDt.getUTCDate(),
+    hours,
+    minutes,
+    0,
+    0,
+  );
+}
+
+function formatWindowSpanLabel(startDayIdx: number, endDayIdx: number): string {
+  const startDt = dayIndexToLocalDate(startDayIdx);
+  const endDt = dayIndexToLocalDate(endDayIdx);
+  const sMonth = (MONTHS[startDt.getMonth()] || '').slice(0, 3);
+  const sMonthCap = sMonth ? sMonth.charAt(0).toUpperCase() + sMonth.slice(1) : '';
+  const eMonth = (MONTHS[endDt.getMonth()] || '').slice(0, 3);
+  const eMonthCap = eMonth ? eMonth.charAt(0).toUpperCase() + eMonth.slice(1) : '';
+  if (startDayIdx === endDayIdx) {
+    return `${sMonthCap} ${startDt.getDate()}, ${startDt.getFullYear()}`;
+  }
+  if (startDt.getFullYear() === endDt.getFullYear() && startDt.getMonth() === endDt.getMonth()) {
+    return `${sMonthCap} ${startDt.getDate()}–${endDt.getDate()}, ${startDt.getFullYear()}`;
+  }
+  if (startDt.getFullYear() === endDt.getFullYear()) {
+    return `${sMonthCap} ${startDt.getDate()} – ${eMonthCap} ${endDt.getDate()}, ${startDt.getFullYear()}`;
+  }
+  return `${sMonthCap} ${startDt.getDate()}, ${startDt.getFullYear()} – ${eMonthCap} ${endDt.getDate()}, ${endDt.getFullYear()}`;
+}
+
+function computeDayWindowRelation(
+  aStartDay: number,
+  aEndDay: number,
+  bStartDay: number,
+  bEndDay: number,
+): {
+  overlapDays: number;
+  gapDays: number;
+  agreedStartDay: number;
+  agreedEndDay: number;
+} {
+  const interStart = Math.max(aStartDay, bStartDay);
+  const interEnd = Math.min(aEndDay, bEndDay);
+  if (interStart <= interEnd) {
+    return {
+      overlapDays: interEnd - interStart + 1,
+      gapDays: 0,
+      agreedStartDay: interStart,
+      agreedEndDay: interEnd,
+    };
+  }
+  const gapDays = interStart - interEnd;
+  return {
+    overlapDays: 0,
+    gapDays,
+    agreedStartDay: Math.min(aStartDay, bStartDay),
+    agreedEndDay: Math.max(aEndDay, bEndDay),
+  };
+}
+
+function hasExplicitDayInLabel(rawLabel: string): boolean {
+  return /\b\d{1,2}\b/.test(rawLabel || '');
+}
+
+export function normalizeReportDomainForSync(
+  rawDomain?: PromptDomain | string,
+  relPath?: string,
+): PromptDomain {
+  if (rawDomain === 'finance' && relPath && /(?:^|\/)family(?:\/|$)/i.test(relPath)) {
+    return 'family';
+  }
+  if (
+    rawDomain === 'astrology' ||
+    rawDomain === 'family' ||
+    rawDomain === 'finance' ||
+    rawDomain === 'general' ||
+    rawDomain === 'health' ||
+    rawDomain === 'litigation'
+  ) {
+    return rawDomain;
+  }
+  return 'astrology';
+}
+
+export interface ReportSyncIdentity {
+  record: RatedThreadRecord;
+  provider: 'gemini' | 'fable' | 'other';
+  providerLabel: string;
+  domainCode: PromptDomain;
+  domainLabel: string;
+  monthIndex: number;
+  monthName: string;
+  year: number;
+  yearMonthKey: string;
+}
+
+export function extractReportSyncIdentity(
+  record: RatedThreadRecord,
+  fallback?: AppleSyncFallbackPayload,
+): ReportSyncIdentity {
+  const turns = record.turns ?? [];
+  const qTurn = turns.find((t) => t.role === 'user');
+  const aTurn = [...turns].reverse().find((t) => t.role === 'assistant');
+
+  const rawAdapter = aTurn?.adapterId ?? qTurn?.adapterId;
+  const rawScope = aTurn?.scope ?? qTurn?.scope;
+  const providerLabel =
+    fallback?.providerLabel?.trim() || getProviderDisplayName(rawAdapter, rawScope);
+  const lowerProv = providerLabel.trim().toLowerCase();
+  const provider: 'gemini' | 'fable' | 'other' =
+    lowerProv === 'gemini' || rawAdapter === 'gemini'
+      ? 'gemini'
+      : lowerProv === 'fable' || rawAdapter === 'fable'
+        ? 'fable'
+        : 'other';
+
+  const domainCode = normalizeReportDomainForSync(
+    fallback?.promptDomain ?? qTurn?.promptDomain,
+    record.relativePath,
+  );
+  const domainLabel = DOMAIN_DISPLAY_LABELS[domainCode] || 'Career';
+
+  const fallbackIso = aTurn?.timestamp || qTurn?.timestamp || record.ratedAt;
+  const parsedDt = fallbackIso ? new Date(fallbackIso) : new Date();
+  const safeDt = Number.isNaN(parsedDt.getTime()) ? new Date() : parsedDt;
+
+  const monthIndex =
+    resolveMonthIndex(fallback?.threadMonth || qTurn?.threadMonth) ?? safeDt.getMonth();
+  const rawMonthName = MONTHS[monthIndex] ?? MONTHS[safeDt.getMonth()];
+  const monthName = rawMonthName.charAt(0).toUpperCase() + rawMonthName.slice(1);
+
+  const rawYear = fallback?.threadYear ?? qTurn?.threadYear;
+  const year =
+    typeof rawYear === 'number' && Number.isFinite(rawYear) && rawYear >= 1990 && rawYear <= 2090
+      ? Math.round(rawYear)
+      : safeDt.getFullYear();
+
+  const yearMonthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+
+  return {
+    record,
+    provider,
+    providerLabel,
+    domainCode,
+    domainLabel,
+    monthIndex,
+    monthName,
+    year,
+    yearMonthKey,
+  };
+}
+
+export function findCounterpartProviderReport(
+  primary: ReportSyncIdentity,
+  candidateRecords: RatedThreadRecord[],
+): RatedThreadRecord | null {
+  if (primary.provider !== 'gemini' && primary.provider !== 'fable') {
+    return null;
+  }
+  const desiredCounterpart: 'gemini' | 'fable' =
+    primary.provider === 'gemini' ? 'fable' : 'gemini';
+
+  for (const cand of candidateRecords) {
+    if (!cand || cand.id === primary.record.id) continue;
+    const candId = extractReportSyncIdentity(cand);
+    if (
+      candId.provider === desiredCounterpart &&
+      candId.domainCode === primary.domainCode &&
+      candId.monthIndex === primary.monthIndex &&
+      candId.year === primary.year
+    ) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+export function buildConsensusSyncItems(params: {
+  geminiRecord: RatedThreadRecord;
+  fableRecord: RatedThreadRecord;
+  geminiFallback?: AppleSyncFallbackPayload;
+  fableFallback?: AppleSyncFallbackPayload;
+}): {
+  domainLabel: string;
+  monthName: string;
+  year: number;
+  watchOutEvents: WatchOutSyncPayloadItem[];
+  reminderCards: ReminderCardSyncPayloadItem[];
+} {
+  const geminiId = extractReportSyncIdentity(params.geminiRecord, params.geminiFallback);
+  const geminiExtracted = buildSyncItemsFromReport(params.geminiRecord, params.geminiFallback);
+  const fableExtracted = buildSyncItemsFromReport(params.fableRecord, params.fableFallback);
+
+  const domainCode = geminiId.domainCode;
+  const domainLabel = geminiId.domainLabel;
+  const monthName = geminiId.monthName;
+  const year = geminiId.year;
+  const yearMonthKey = geminiId.yearMonthKey;
+
+  // 1. Compare Watch-Out timelines -> High Priority Red "Consensus" Calendar events
+  type ScoredWatchOutPair = {
+    gIdx: number;
+    fIdx: number;
+    score: number;
+    agreedStartDay: number;
+    agreedEndDay: number;
+    agreedWindowLabel: string;
+  };
+  const watchOutCandidates: ScoredWatchOutPair[] = [];
+
+  for (let gi = 0; gi < geminiExtracted.watchOutEvents.length; gi++) {
+    const g = geminiExtracted.watchOutEvents[gi];
+    const gStart = new Date(g.startIso);
+    const gEnd = new Date(g.endIso);
+    const gStartDay = toDayIndex(gStart);
+    const gEndDay = toDayIndex(gEnd);
+    const gTokens = extractConceptTokens(`${g.summary} ${g.description}`);
+    const gExplicit = hasExplicitDayInLabel(g.rawDateLabel);
+
+    for (let fi = 0; fi < fableExtracted.watchOutEvents.length; fi++) {
+      const f = fableExtracted.watchOutEvents[fi];
+      const fStart = new Date(f.startIso);
+      const fEnd = new Date(f.endIso);
+      const fStartDay = toDayIndex(fStart);
+      const fEndDay = toDayIndex(fEnd);
+      const fTokens = extractConceptTokens(`${f.summary} ${f.description}`);
+      const fExplicit = hasExplicitDayInLabel(f.rawDateLabel);
+
+      const rel = computeDayWindowRelation(gStartDay, gEndDay, fStartDay, fEndDay);
+      const sharedConcepts = countSharedConcepts(gTokens, fTokens);
+
+      // If dates don't both contain explicit day numbers, demand topic match to agree
+      if ((!gExplicit || !fExplicit) && sharedConcepts < 1) {
+        continue;
+      }
+
+      const qualifies =
+        rel.overlapDays >= 1 || (rel.gapDays <= 1 && sharedConcepts >= 1);
+      if (!qualifies) continue;
+
+      const score =
+        (rel.overlapDays >= 1 ? 100 + rel.overlapDays * 12 : 45) +
+        sharedConcepts * 28 +
+        (g.severity === 'high' || f.severity === 'high' ? 10 : 0);
+
+      watchOutCandidates.push({
+        gIdx: gi,
+        fIdx: fi,
+        score,
+        agreedStartDay: rel.agreedStartDay,
+        agreedEndDay: rel.agreedEndDay,
+        agreedWindowLabel: formatWindowSpanLabel(rel.agreedStartDay, rel.agreedEndDay),
+      });
+    }
+  }
+
+  watchOutCandidates.sort((a, b) => b.score - a.score);
+  const usedGeminiWatch = new Set<number>();
+  const usedFableWatch = new Set<number>();
+  const consensusWatchOutEvents: WatchOutSyncPayloadItem[] = [];
+
+  for (const pair of watchOutCandidates) {
+    if (usedGeminiWatch.has(pair.gIdx) || usedFableWatch.has(pair.fIdx)) continue;
+    usedGeminiWatch.add(pair.gIdx);
+    usedFableWatch.add(pair.fIdx);
+
+    const g = geminiExtracted.watchOutEvents[pair.gIdx];
+    const f = fableExtracted.watchOutEvents[pair.fIdx];
+
+    const startDt = dayIndexToLocalDate(pair.agreedStartDay, 0, 0);
+    const endDt = dayIndexToLocalDate(pair.agreedEndDay, 23, 59);
+
+    const gHeadline = buildWatchOutHeadline(g.description);
+    const fHeadline = buildWatchOutHeadline(f.description);
+    const preferredHeadline =
+      f.severity === 'high' && g.severity !== 'high'
+        ? fHeadline
+        : g.severity === 'high' && f.severity !== 'high'
+          ? gHeadline
+          : gHeadline.length <= fHeadline.length
+            ? gHeadline
+            : fHeadline;
+
+    const uid = buildDeterministicUid(
+      'pa-consensus-wo',
+      `${domainCode}|${yearMonthKey}|${pair.agreedWindowLabel}|${g.uid}|${f.uid}`,
+    );
+
+    const summary = `[HIGH PRIORITY] ${domainLabel} — ${preferredHeadline}`;
+    const description = [
+      'Priority: High (Gemini + Fable Agreement)',
+      `Domain: ${domainLabel}`,
+      `WatchOut Window: ${pair.agreedWindowLabel}`,
+      'Provider: Gemini + Fable',
+      '',
+      `Gemini (${g.rawDateLabel}): ${g.description}`,
+      '',
+      `Fable (${f.rawDateLabel}): ${f.description}`,
+    ].join('\n');
+
+    consensusWatchOutEvents.push({
+      uid,
+      summary,
+      description,
+      startIso: startDt.toISOString(),
+      endIso: endDt.toISOString(),
+      allDay: true,
+      severity: 'high',
+      highPriority: true,
+      domain: domainLabel,
+      providerLabel: CONSENSUS_CALENDAR_NAME,
+      rawDateLabel: pair.agreedWindowLabel,
+    });
+  }
+
+  // 2. Compare Event Cards -> High Priority (1) Red "Consensus" Reminders
+  type ScoredCardPair = {
+    gIdx: number;
+    fIdx: number;
+    score: number;
+    agreedStartDay: number;
+    agreedEndDay: number;
+    agreedWindowLabel: string;
+    targetIso: string;
+  };
+  const cardCandidates: ScoredCardPair[] = [];
+
+  for (let gi = 0; gi < geminiExtracted.reminderCards.length; gi++) {
+    const g = geminiExtracted.reminderCards[gi];
+    const gWin = parseEventWindow(g.whenLabel || `${monthName} ${year}`, monthName, year);
+    const gStartDay = toDayIndex(gWin.startDate);
+    const gEndDay = toDayIndex(gWin.endDate);
+    const gTitle = (g.rawTitle || g.title.replace(/\s*\([^)]*\)\s*$/, '')).trim();
+    const gHow = (g.rawHowText || '').trim();
+    const gFull = `${gTitle} ${gHow}`;
+    const gTokens = extractConceptTokens(gFull);
+    const gPolarity = getPolarity(gFull);
+    const gExplicit = hasExplicitDayInLabel(g.whenLabel);
+
+    for (let fi = 0; fi < fableExtracted.reminderCards.length; fi++) {
+      const f = fableExtracted.reminderCards[fi];
+      const fWin = parseEventWindow(f.whenLabel || `${monthName} ${year}`, monthName, year);
+      const fStartDay = toDayIndex(fWin.startDate);
+      const fEndDay = toDayIndex(fWin.endDate);
+      const fTitle = (f.rawTitle || f.title.replace(/\s*\([^)]*\)\s*$/, '')).trim();
+      const fHow = (f.rawHowText || '').trim();
+      const fFull = `${fTitle} ${fHow}`;
+      const fTokens = extractConceptTokens(fFull);
+      const fPolarity = getPolarity(fFull);
+      const fExplicit = hasExplicitDayInLabel(f.whenLabel);
+
+      // Avoid merging explicitly opposite outcomes (e.g. "Receive Bonus" vs "Financial Loss")
+      if (
+        gPolarity !== 'neutral' &&
+        fPolarity !== 'neutral' &&
+        gPolarity !== fPolarity
+      ) {
+        continue;
+      }
+
+      const rel = computeDayWindowRelation(gStartDay, gEndDay, fStartDay, fEndDay);
+      const sharedConcepts = countSharedConcepts(gTokens, fTokens);
+
+      let qualifies = false;
+      if (gExplicit && fExplicit) {
+        if (rel.gapDays <= 2 && sharedConcepts >= 1) {
+          qualifies = true;
+        } else if (rel.overlapDays >= 1) {
+          qualifies = true;
+        }
+      } else {
+        qualifies = sharedConcepts >= 2 && rel.gapDays <= 5;
+      }
+
+      if (!qualifies) continue;
+
+      const score =
+        (rel.overlapDays >= 1 ? 100 + rel.overlapDays * 10 : Math.max(20, 60 - rel.gapDays * 15)) +
+        sharedConcepts * 30 +
+        (gPolarity !== 'neutral' && gPolarity === fPolarity ? 12 : 0);
+
+      const remindHours = !gWin.allDay
+        ? gWin.startDate.getHours()
+        : !fWin.allDay
+          ? fWin.startDate.getHours()
+          : 9;
+      const remindMins = !gWin.allDay
+        ? gWin.startDate.getMinutes()
+        : !fWin.allDay
+          ? fWin.startDate.getMinutes()
+          : 0;
+      const targetDt = dayIndexToLocalDate(pairStartOrOverlapDay(rel), remindHours, remindMins);
+
+      cardCandidates.push({
+        gIdx: gi,
+        fIdx: fi,
+        score,
+        agreedStartDay: rel.agreedStartDay,
+        agreedEndDay: rel.agreedEndDay,
+        agreedWindowLabel: formatWindowSpanLabel(rel.agreedStartDay, rel.agreedEndDay),
+        targetIso: targetDt.toISOString(),
+      });
+    }
+  }
+
+  cardCandidates.sort((a, b) => b.score - a.score);
+  const usedGeminiCards = new Set<number>();
+  const usedFableCards = new Set<number>();
+  const consensusReminderCards: ReminderCardSyncPayloadItem[] = [];
+
+  for (const pair of cardCandidates) {
+    if (usedGeminiCards.has(pair.gIdx) || usedFableCards.has(pair.fIdx)) continue;
+    usedGeminiCards.add(pair.gIdx);
+    usedFableCards.add(pair.fIdx);
+
+    const g = geminiExtracted.reminderCards[pair.gIdx];
+    const f = fableExtracted.reminderCards[pair.fIdx];
+    const gTitle = (g.rawTitle || g.title.replace(/\s*\([^)]*\)\s*$/, '')).trim();
+    const fTitle = (f.rawTitle || f.title.replace(/\s*\([^)]*\)\s*$/, '')).trim();
+    const baseTitle = gTitle.length <= fTitle.length ? gTitle : fTitle;
+
+    const uid = buildDeterministicUid(
+      'pa-consensus-card',
+      `${domainCode}|${yearMonthKey}|${pair.agreedWindowLabel}|${g.uid}|${f.uid}`,
+    );
+
+    const combinedTitle = `${baseTitle} (Gemini + Fable)`;
+    const combinedProb = [
+      g.probabilityLabel ? `Gemini ${g.probabilityLabel}` : '',
+      f.probabilityLabel ? `Fable ${f.probabilityLabel}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const bodyLines = [
+      'Priority: High (Gemini + Fable Agreement)',
+      `When: ${pair.agreedWindowLabel}`,
+      combinedProb ? `Probability: ${combinedProb}` : '',
+      `Domain: ${domainLabel}`,
+      'Provider: Gemini + Fable',
+      '',
+      `Gemini (${g.whenLabel || pair.agreedWindowLabel}${g.probabilityLabel ? ` · ${g.probabilityLabel}` : ''}):`,
+      g.rawHowText || gTitle,
+      '',
+      `Fable (${f.whenLabel || pair.agreedWindowLabel}${f.probabilityLabel ? ` · ${f.probabilityLabel}` : ''}):`,
+      f.rawHowText || fTitle,
+    ].filter((line, i, arr) => !(line === '' && arr[i - 1] === ''));
+
+    consensusReminderCards.push({
+      uid,
+      title: combinedTitle,
+      body: bodyLines.join('\n').trim(),
+      dueIso: pair.targetIso,
+      remindIso: pair.targetIso,
+      priority: 1, // High Priority (red !!! in Apple Reminders)
+      category: domainLabel,
+      providerLabel: CONSENSUS_CALENDAR_NAME,
+      whenLabel: pair.agreedWindowLabel,
+      probabilityLabel: combinedProb || 'High',
+      rawTitle: baseTitle,
+    });
+  }
+
+  return {
+    domainLabel,
+    monthName,
+    year,
+    watchOutEvents: consensusWatchOutEvents,
+    reminderCards: consensusReminderCards,
+  };
+}
+
+function pairStartOrOverlapDay(rel: {
+  overlapDays: number;
+  agreedStartDay: number;
+  agreedEndDay: number;
+}): number {
+  return rel.agreedStartDay;
 }
 
 // ---------------------------------------------------------------------------
@@ -904,9 +1685,7 @@ function ensureEventKitCollectionColor(entityType, desiredName, rgbFloat, autoCr
   return result;
 }
 
-function run() {
-  var rawEnv = $.NSProcessInfo.processInfo.environment.objectForKey('PA_SYNC_PAYLOAD');
-  var payload = JSON.parse(ObjC.unwrap(rawEnv));
+function syncSingleTarget(calApp, remApp, payload) {
   var watchOutSynced = 0;
   var remindersSynced = 0;
   var usedCalendarName = '';
@@ -914,7 +1693,7 @@ function run() {
   var warnings = [];
 
   if (payload.watchOutEvents && payload.watchOutEvents.length > 0) {
-    var calApp = Application('Calendar');
+    if (!calApp) calApp = Application('Calendar');
     var desiredCalRaw = (payload.calendarName || '').trim();
     var desiredCal = desiredCalRaw.toLowerCase();
 
@@ -978,8 +1757,9 @@ function run() {
       }
       if (!targetCal) targetCal = writableCals[0];
       if (desiredCalRaw && payload.autoCreateCalendar && targetCal) {
+        var colorHint = payload.providerLabel === 'Consensus' ? 'red' : (payload.providerLabel === 'Fable' ? 'blue' : 'green');
         warnings.push(
-          'Synced Calendar events to "' + targetCal.name() + '" because macOS Calendar prevented auto-creating a "' + desiredCalRaw + '" calendar. Create an iCloud calendar named "' + desiredCalRaw + '" (' + (payload.providerLabel === 'Fable' ? 'blue' : 'green') + ') in Apple Calendar to keep provider colors.'
+          'Synced Calendar events to "' + targetCal.name() + '" because macOS Calendar prevented auto-creating a "' + desiredCalRaw + '" calendar. Create an iCloud calendar named "' + desiredCalRaw + '" (' + colorHint + ') in Apple Calendar to keep provider colors.'
         );
       }
     }
@@ -1055,13 +1835,19 @@ function run() {
           alldayEvent: Boolean(ev.allDay)
         });
         targetCal.events.push(newEvt);
+        if (ev.highPriority) {
+          try {
+            var alarm = calApp.DisplayAlarm({ triggerInterval: ev.allDay ? 540 : -30 });
+            newEvt.displayAlarms.push(alarm);
+          } catch (eAlarm) {}
+        }
       }
       watchOutSynced++;
     }
   }
 
   if (payload.reminderCards && payload.reminderCards.length > 0) {
-    var remApp = Application('Reminders');
+    if (!remApp) remApp = Application('Reminders');
     var desiredListRaw = (payload.remindersListName || '').trim();
     var desiredList = desiredListRaw.toLowerCase();
 
@@ -1181,12 +1967,67 @@ function run() {
     }
   }
 
-  return JSON.stringify({
+  return {
+    providerLabel: payload.providerLabel || '',
     watchOutSynced: watchOutSynced,
     remindersSynced: remindersSynced,
     calendarName: usedCalendarName,
     remindersListName: usedRemindersListName,
     warnings: warnings
+  };
+}
+
+function run() {
+  var rawEnv = $.NSProcessInfo.processInfo.environment.objectForKey('PA_SYNC_PAYLOAD');
+  var payload = JSON.parse(ObjC.unwrap(rawEnv));
+  var targets = Array.isArray(payload.targets) && payload.targets.length > 0 ? payload.targets : [payload];
+  var calApp = null;
+  var remApp = null;
+  var totalWatchOut = 0;
+  var totalReminders = 0;
+  var firstCalName = '';
+  var firstRemName = '';
+  var allWarnings = [];
+  var targetResults = [];
+
+  for (var t = 0; t < targets.length; t++) {
+    var tgt = targets[t];
+    if ((!tgt.watchOutEvents || tgt.watchOutEvents.length === 0) && (!tgt.reminderCards || tgt.reminderCards.length === 0)) {
+      targetResults.push({
+        providerLabel: tgt.providerLabel || '',
+        watchOutSynced: 0,
+        remindersSynced: 0,
+        calendarName: '',
+        remindersListName: ''
+      });
+      continue;
+    }
+    var res = syncSingleTarget(calApp, remApp, tgt);
+    totalWatchOut += res.watchOutSynced;
+    totalReminders += res.remindersSynced;
+    if (!firstCalName && res.calendarName) firstCalName = res.calendarName;
+    if (!firstRemName && res.remindersListName) firstRemName = res.remindersListName;
+    if (res.warnings && res.warnings.length > 0) {
+      for (var wi = 0; wi < res.warnings.length; wi++) {
+        allWarnings.push(res.warnings[wi]);
+      }
+    }
+    targetResults.push({
+      providerLabel: res.providerLabel,
+      watchOutSynced: res.watchOutSynced,
+      remindersSynced: res.remindersSynced,
+      calendarName: res.calendarName,
+      remindersListName: res.remindersListName
+    });
+  }
+
+  return JSON.stringify({
+    watchOutSynced: totalWatchOut,
+    remindersSynced: totalReminders,
+    calendarName: firstCalName,
+    remindersListName: firstRemName,
+    targetResults: targetResults,
+    warnings: allWarnings
   });
 }
 `;
@@ -1216,7 +2057,7 @@ function prioritizeNamedItems(items, primaryLower, commonNames) {
     var score = 3;
     if (primaryLower && nm === primaryLower) {
       score = 0;
-    } else if (nm === 'gemini' || nm === 'fable') {
+    } else if (nm === 'gemini' || nm === 'fable' || nm === 'consensus') {
       score = 1;
     } else if (commonNames.indexOf(nm) !== -1) {
       score = 2;
@@ -1229,9 +2070,7 @@ function prioritizeNamedItems(items, primaryLower, commonNames) {
   return ranked.map(function(entry) { return entry.item; });
 }
 
-function run() {
-  var rawEnv = $.NSProcessInfo.processInfo.environment.objectForKey('PA_SYNC_PAYLOAD');
-  var payload = JSON.parse(ObjC.unwrap(rawEnv));
+function unsyncSingleTarget(payload) {
   var watchOutRemoved = 0;
   var remindersRemoved = 0;
   var warnings = [];
@@ -1396,10 +2235,44 @@ function run() {
     }
   }
 
-  return JSON.stringify({
+  return {
+    providerLabel: payload.providerLabel || '',
     watchOutRemoved: watchOutRemoved,
     remindersRemoved: remindersRemoved,
     warnings: warnings
+  };
+}
+
+function run() {
+  var rawEnv = $.NSProcessInfo.processInfo.environment.objectForKey('PA_SYNC_PAYLOAD');
+  var payload = JSON.parse(ObjC.unwrap(rawEnv));
+  var targets = Array.isArray(payload.targets) && payload.targets.length > 0 ? payload.targets : [payload];
+  var totalWatchOutRemoved = 0;
+  var totalRemindersRemoved = 0;
+  var allWarnings = [];
+  var targetResults = [];
+
+  for (var t = 0; t < targets.length; t++) {
+    var res = unsyncSingleTarget(targets[t]);
+    totalWatchOutRemoved += res.watchOutRemoved;
+    totalRemindersRemoved += res.remindersRemoved;
+    if (res.warnings && res.warnings.length > 0) {
+      for (var wi = 0; wi < res.warnings.length; wi++) {
+        allWarnings.push(res.warnings[wi]);
+      }
+    }
+    targetResults.push({
+      providerLabel: res.providerLabel,
+      watchOutRemoved: res.watchOutRemoved,
+      remindersRemoved: res.remindersRemoved
+    });
+  }
+
+  return JSON.stringify({
+    watchOutRemoved: totalWatchOutRemoved,
+    remindersRemoved: totalRemindersRemoved,
+    targetResults: targetResults,
+    warnings: allWarnings
   });
 }
 `;
@@ -1649,7 +2522,7 @@ function buildVEventIcs(ev: WatchOutSyncPayloadItem): string {
     dtEndLine = `DTEND:${formatIcsLocalDateTime(end)}`;
   }
 
-  return [
+  const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Personal Assistant Workbench//Apple Sync//EN',
@@ -1660,11 +2533,25 @@ function buildVEventIcs(ev: WatchOutSyncPayloadItem): string {
     dtEndLine,
     `SUMMARY:${escapeIcsText(ev.summary)}`,
     `DESCRIPTION:${escapeIcsText(ev.description)}`,
-    `CATEGORIES:${escapeIcsText(`${ev.domain},${ev.providerLabel},WatchOut`)}`,
-    'END:VEVENT',
-    'END:VCALENDAR',
-    '',
-  ].join('\r\n');
+    `CATEGORIES:${escapeIcsText(`${ev.domain},${ev.providerLabel},WatchOut${ev.highPriority ? ',HighPriority' : ''}`)}`,
+  ];
+
+  if (ev.highPriority || ev.severity === 'high') {
+    lines.push('PRIORITY:1');
+  }
+
+  if (ev.highPriority) {
+    lines.push(
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeIcsText(ev.summary)}`,
+      ev.allDay ? 'TRIGGER;VALUE=DURATION:PT9H' : 'TRIGGER:-PT30M',
+      'END:VALARM',
+    );
+  }
+
+  lines.push('END:VEVENT', 'END:VCALENDAR', '');
+  return lines.join('\r\n');
 }
 
 function buildVTodoIcs(card: ReminderCardSyncPayloadItem): string {
@@ -1795,141 +2682,372 @@ async function ensureICloudCalDavCollection(params: {
   return null;
 }
 
-async function syncViaICloudCalDav(params: {
-  appleId: string;
-  appPassword: string;
+interface AppleSyncTargetPayload {
   providerLabel: string;
-  calendarName?: string;
-  remindersListName?: string;
+  calendarName: string;
+  remindersListName: string;
+  explicitCalendarName: string;
+  explicitRemindersListName: string;
+  autoCreateCalendar: boolean;
+  autoCreateList: boolean;
+  providerColorHex: string;
+  providerColorHex8: string;
+  providerColorRgb: [number, number, number] | null;
   watchOutEvents: WatchOutSyncPayloadItem[];
   reminderCards: ReminderCardSyncPayloadItem[];
+}
+
+function buildSingleProviderTarget(params: {
+  providerLabel: string;
+  watchOutEvents: WatchOutSyncPayloadItem[];
+  reminderCards: ReminderCardSyncPayloadItem[];
+  explicitCalendarName: string;
+  explicitRemindersListName: string;
+}): AppleSyncTargetPayload {
+  const isConsensus = params.providerLabel.trim().toLowerCase() === 'consensus';
+  const style = resolveProviderCalendarStyle(params.providerLabel);
+  const explicitCal = isConsensus ? '' : params.explicitCalendarName.trim();
+  const explicitRem = isConsensus ? '' : params.explicitRemindersListName.trim();
+  const targetCal = explicitCal || style?.targetName || '';
+  const targetRem = explicitRem || style?.targetName || '';
+  return {
+    providerLabel: params.providerLabel,
+    calendarName: targetCal,
+    remindersListName: targetRem,
+    explicitCalendarName: explicitCal,
+    explicitRemindersListName: explicitRem,
+    autoCreateCalendar: !explicitCal && Boolean(style),
+    autoCreateList: !explicitRem && Boolean(style),
+    providerColorHex: style?.hexColor6 || '',
+    providerColorHex8: style?.hexColor8 || '',
+    providerColorRgb: style?.rgbFloat || null,
+    watchOutEvents: params.watchOutEvents,
+    reminderCards: params.reminderCards,
+  };
+}
+
+function buildSyntheticRecordFromFallback(
+  recordId: string,
+  fallback?: AppleSyncFallbackPayload,
+): RatedThreadRecord | null {
+  if (!fallback) return null;
+  const prov = (fallback.providerLabel || '').trim().toLowerCase();
+  const adapterId: AnyAdapterId = prov === 'fable' ? 'fable' : 'gemini';
+  return {
+    id: recordId,
+    ratedAt: new Date().toISOString(),
+    turns: [
+      {
+        id: `${recordId}-q`,
+        exchangeId: recordId,
+        role: 'user',
+        content: fallback.title || 'Report',
+        timestamp: new Date().toISOString(),
+        scope: 'public',
+        adapterId,
+        model: '',
+        promptDomain: fallback.promptDomain,
+        threadName: fallback.title,
+        threadMonth: fallback.threadMonth,
+        threadYear: fallback.threadYear,
+      },
+      {
+        id: `${recordId}-a`,
+        exchangeId: recordId,
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+        scope: 'public',
+        adapterId,
+        model: '',
+        carefulDates: fallback.carefulDates,
+        eventCards: fallback.eventCards,
+      },
+    ],
+  };
+}
+
+function resolveSyncTargetsBundle(params: {
+  record: RatedThreadRecord | null;
+  fallback?: AppleSyncFallbackPayload;
+  siblingReports?: RatedThreadRecord[];
+  explicitCalendarName: string;
+  explicitRemindersListName: string;
+  mode: 'sync' | 'unsync';
+}): {
+  primaryProviderLabel: string;
+  reportTitle: string;
+  hasConsensusPair: boolean;
+  syncedReportIds: string[];
+  targets: AppleSyncTargetPayload[];
+} {
+  const primaryExtracted = buildSyncItemsFromReport(params.record, params.fallback);
+  const effectivePrimaryRecord =
+    params.record ??
+    buildSyntheticRecordFromFallback(primaryExtracted.reportId, params.fallback);
+
+  const candidates = Array.isArray(params.siblingReports) ? params.siblingReports : [];
+  let counterpartRecord: RatedThreadRecord | null = null;
+  let primaryIdentity: ReportSyncIdentity | null = null;
+
+  if (effectivePrimaryRecord && candidates.length > 0) {
+    primaryIdentity = extractReportSyncIdentity(effectivePrimaryRecord, params.fallback);
+    counterpartRecord = findCounterpartProviderReport(primaryIdentity, candidates);
+  }
+
+  if (
+    counterpartRecord &&
+    effectivePrimaryRecord &&
+    primaryIdentity &&
+    (primaryIdentity.provider === 'gemini' || primaryIdentity.provider === 'fable')
+  ) {
+    const isPrimaryGemini = primaryIdentity.provider === 'gemini';
+    const geminiRecord = isPrimaryGemini ? effectivePrimaryRecord : counterpartRecord;
+    const fableRecord = isPrimaryGemini ? counterpartRecord : effectivePrimaryRecord;
+    const geminiFallback = isPrimaryGemini ? params.fallback : undefined;
+    const fableFallback = isPrimaryGemini ? undefined : params.fallback;
+
+    const geminiExtracted = isPrimaryGemini
+      ? primaryExtracted
+      : buildSyncItemsFromReport(geminiRecord, geminiFallback);
+    const fableExtracted = isPrimaryGemini
+      ? buildSyncItemsFromReport(fableRecord, fableFallback)
+      : primaryExtracted;
+
+    const consensus = buildConsensusSyncItems({
+      geminiRecord,
+      fableRecord,
+      geminiFallback,
+      fableFallback,
+    });
+
+    const geminiTarget = buildSingleProviderTarget({
+      providerLabel: 'Gemini',
+      watchOutEvents: geminiExtracted.watchOutEvents,
+      reminderCards: geminiExtracted.reminderCards,
+      explicitCalendarName: params.explicitCalendarName,
+      explicitRemindersListName: params.explicitRemindersListName,
+    });
+
+    const fableTarget = buildSingleProviderTarget({
+      providerLabel: 'Fable',
+      watchOutEvents: fableExtracted.watchOutEvents,
+      reminderCards: fableExtracted.reminderCards,
+      explicitCalendarName: params.explicitCalendarName,
+      explicitRemindersListName: params.explicitRemindersListName,
+    });
+
+    const consensusTarget = buildSingleProviderTarget({
+      providerLabel: CONSENSUS_CALENDAR_NAME,
+      watchOutEvents: consensus.watchOutEvents,
+      reminderCards: consensus.reminderCards,
+      explicitCalendarName: '',
+      explicitRemindersListName: '',
+    });
+
+    const primaryTarget = isPrimaryGemini ? geminiTarget : fableTarget;
+    const targets =
+      params.mode === 'sync'
+        ? [geminiTarget, fableTarget, consensusTarget]
+        : [primaryTarget, consensusTarget];
+
+    const syncedIds = Array.from(
+      new Set([geminiRecord.id, fableRecord.id].filter((id) => Boolean(id))),
+    );
+
+    return {
+      primaryProviderLabel: primaryExtracted.providerLabel,
+      reportTitle: primaryExtracted.reportTitle,
+      hasConsensusPair: true,
+      syncedReportIds: syncedIds,
+      targets,
+    };
+  }
+
+  const singleTarget = buildSingleProviderTarget({
+    providerLabel: primaryExtracted.providerLabel,
+    watchOutEvents: primaryExtracted.watchOutEvents,
+    reminderCards: primaryExtracted.reminderCards,
+    explicitCalendarName: params.explicitCalendarName,
+    explicitRemindersListName: params.explicitRemindersListName,
+  });
+
+  return {
+    primaryProviderLabel: primaryExtracted.providerLabel,
+    reportTitle: primaryExtracted.reportTitle,
+    hasConsensusPair: false,
+    syncedReportIds: params.record?.id ? [params.record.id] : [],
+    targets: [singleTarget],
+  };
+}
+
+interface CalDavTargetSyncSummary {
+  providerLabel: string;
+  watchOutSynced: number;
+  remindersSynced: number;
+  calendarName?: string;
+  remindersListName?: string;
+}
+
+async function syncMultiViaICloudCalDav(params: {
+  appleId: string;
+  appPassword: string;
+  targets: AppleSyncTargetPayload[];
 }): Promise<{
   watchOutSynced: number;
   remindersSynced: number;
   calendarName?: string;
   remindersListName?: string;
+  targetResults: CalDavTargetSyncSummary[];
   warnings: string[];
 }> {
-  const { appleId, appPassword, watchOutEvents, reminderCards } = params;
+  const { appleId, appPassword, targets } = params;
   const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
+  const pushWarning = (msg: string) => {
+    if (!seenWarnings.has(msg)) {
+      seenWarnings.add(msg);
+      warnings.push(msg);
+    }
+  };
+
   const { homeUrl, calendarCollections, reminderCollections } = await discoverICloudCollections(
     appleId,
     appPassword,
   );
   const authHeader = `Basic ${Buffer.from(`${appleId}:${appPassword}`, 'utf-8').toString('base64')}`;
 
-  const providerStyle = resolveProviderCalendarStyle(params.providerLabel);
-  const explicitCalName = (params.calendarName || '').trim();
-  const explicitRemName = (params.remindersListName || '').trim();
-  const effectiveCalDesired = explicitCalName || providerStyle?.targetName || '';
-  const effectiveRemDesired = explicitRemName || providerStyle?.targetName || '';
+  let totalWatchOutSynced = 0;
+  let totalRemindersSynced = 0;
+  let firstCalName: string | undefined;
+  let firstRemName: string | undefined;
+  const targetResults: CalDavTargetSyncSummary[] = [];
 
-  let watchOutSynced = 0;
-  let remindersSynced = 0;
-  let usedCalName: string | undefined;
-  let usedRemName: string | undefined;
+  for (const tgt of targets) {
+    let targetWatchOutSynced = 0;
+    let targetRemindersSynced = 0;
+    let usedCalName: string | undefined;
+    let usedRemName: string | undefined;
 
-  if (watchOutEvents.length > 0) {
-    let targetCal: CalDavCollection | null = null;
-    if (effectiveCalDesired) {
-      targetCal = await ensureICloudCalDavCollection({
-        homeUrl,
-        authHeader,
-        collections: calendarCollections,
-        desiredName: effectiveCalDesired,
-        componentType: 'VEVENT',
-        colorHex8: providerStyle?.hexColor8,
-        autoCreate: !explicitCalName && Boolean(providerStyle),
-      });
-    }
-    if (!targetCal) {
-      targetCal = pickTargetCollection(calendarCollections, explicitCalName, [
-        'home',
-        'personal',
-        'calendar',
-        'work',
-      ]);
-      if (!explicitCalName && providerStyle && targetCal) {
-        warnings.push(
-          `Synced Calendar events to "${targetCal.displayName}" because iCloud CalDAV declined creating a "${providerStyle.targetName}" calendar.`,
+    if (tgt.watchOutEvents.length > 0) {
+      let targetCal: CalDavCollection | null = null;
+      if (tgt.calendarName) {
+        targetCal = await ensureICloudCalDavCollection({
+          homeUrl,
+          authHeader,
+          collections: calendarCollections,
+          desiredName: tgt.calendarName,
+          componentType: 'VEVENT',
+          colorHex8: tgt.providerColorHex8 || undefined,
+          autoCreate: tgt.autoCreateCalendar,
+        });
+      }
+      if (!targetCal) {
+        targetCal = pickTargetCollection(calendarCollections, tgt.explicitCalendarName, [
+          'home',
+          'personal',
+          'calendar',
+          'work',
+        ]);
+        if (tgt.autoCreateCalendar && tgt.calendarName && targetCal) {
+          pushWarning(
+            `Synced ${tgt.providerLabel} Calendar events to "${targetCal.displayName}" because iCloud CalDAV declined creating a "${tgt.calendarName}" calendar.`,
+          );
+        }
+      }
+      if (!targetCal) {
+        pushWarning('No writable VEVENT calendar collection was returned by iCloud CalDAV.');
+      } else {
+        usedCalName = targetCal.displayName;
+        await Promise.all(
+          tgt.watchOutEvents.map(async (ev) => {
+            const icsUrl = `${targetCal!.url}${encodeURIComponent(ev.uid)}.ics`;
+            const putRes = await calDavFetch(icsUrl, authHeader, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'text/calendar; charset=utf-8',
+              },
+              body: buildVEventIcs(ev),
+            });
+            if (putRes.status >= 200 && putRes.status < 300) {
+              targetWatchOutSynced += 1;
+            } else {
+              pushWarning(
+                `Calendar PUT for "${ev.summary}" returned HTTP ${putRes.status}.`,
+              );
+            }
+          }),
         );
       }
     }
-    if (!targetCal) {
-      warnings.push('No writable VEVENT calendar collection was returned by iCloud CalDAV.');
-    } else {
-      usedCalName = targetCal.displayName;
-      await Promise.all(
-        watchOutEvents.map(async (ev) => {
-          const icsUrl = `${targetCal!.url}${encodeURIComponent(ev.uid)}.ics`;
-          const putRes = await calDavFetch(icsUrl, authHeader, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'text/calendar; charset=utf-8',
-            },
-            body: buildVEventIcs(ev),
-          });
-          if (putRes.status >= 200 && putRes.status < 300) {
-            watchOutSynced += 1;
-          } else {
-            warnings.push(`Calendar PUT for "${ev.summary}" returned HTTP ${putRes.status}.`);
-          }
-        }),
-      );
-    }
-  }
 
-  if (reminderCards.length > 0) {
-    let targetRem: CalDavCollection | null = null;
-    if (effectiveRemDesired && reminderCollections.length > 0) {
-      targetRem = await ensureICloudCalDavCollection({
-        homeUrl,
-        authHeader,
-        collections: reminderCollections,
-        desiredName: effectiveRemDesired,
-        componentType: 'VTODO',
-        colorHex8: providerStyle?.hexColor8,
-        autoCreate: !explicitRemName && Boolean(providerStyle),
-      });
+    if (tgt.reminderCards.length > 0) {
+      let targetRem: CalDavCollection | null = null;
+      if (tgt.remindersListName && reminderCollections.length > 0) {
+        targetRem = await ensureICloudCalDavCollection({
+          homeUrl,
+          authHeader,
+          collections: reminderCollections,
+          desiredName: tgt.remindersListName,
+          componentType: 'VTODO',
+          colorHex8: tgt.providerColorHex8 || undefined,
+          autoCreate: tgt.autoCreateList,
+        });
+      }
+      if (!targetRem) {
+        targetRem = pickTargetCollection(reminderCollections, tgt.explicitRemindersListName, [
+          'reminders',
+          'tasks',
+          'personal',
+        ]);
+      }
+      if (!targetRem) {
+        pushWarning(
+          'iCloud CalDAV did not expose a VTODO Reminders collection (Apple restricts CalDAV VTODO on upgraded Reminders accounts). Use "Auto" or "MacBook Calendar & Reminders" mode on macOS to sync Event Cards directly into Reminders.app.',
+        );
+      } else {
+        usedRemName = targetRem.displayName;
+        await Promise.all(
+          tgt.reminderCards.map(async (card) => {
+            const icsUrl = `${targetRem!.url}${encodeURIComponent(card.uid)}.ics`;
+            const putRes = await calDavFetch(icsUrl, authHeader, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'text/calendar; charset=utf-8',
+              },
+              body: buildVTodoIcs(card),
+            });
+            if (putRes.status >= 200 && putRes.status < 300) {
+              targetRemindersSynced += 1;
+            } else {
+              pushWarning(
+                `Reminders PUT for "${card.title}" returned HTTP ${putRes.status}.`,
+              );
+            }
+          }),
+        );
+      }
     }
-    if (!targetRem) {
-      targetRem = pickTargetCollection(reminderCollections, explicitRemName, [
-        'reminders',
-        'tasks',
-        'personal',
-      ]);
-    }
-    if (!targetRem) {
-      warnings.push(
-        'iCloud CalDAV did not expose a VTODO Reminders collection (Apple restricts CalDAV VTODO on upgraded Reminders accounts). Use "Auto" or "MacBook Calendar & Reminders" mode on macOS to sync Event Cards directly into Reminders.app.',
-      );
-    } else {
-      usedRemName = targetRem.displayName;
-      await Promise.all(
-        reminderCards.map(async (card) => {
-          const icsUrl = `${targetRem!.url}${encodeURIComponent(card.uid)}.ics`;
-          const putRes = await calDavFetch(icsUrl, authHeader, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'text/calendar; charset=utf-8',
-            },
-            body: buildVTodoIcs(card),
-          });
-          if (putRes.status >= 200 && putRes.status < 300) {
-            remindersSynced += 1;
-          } else {
-            warnings.push(`Reminders PUT for "${card.title}" returned HTTP ${putRes.status}.`);
-          }
-        }),
-      );
-    }
+
+    totalWatchOutSynced += targetWatchOutSynced;
+    totalRemindersSynced += targetRemindersSynced;
+    if (!firstCalName && usedCalName) firstCalName = usedCalName;
+    if (!firstRemName && usedRemName) firstRemName = usedRemName;
+    targetResults.push({
+      providerLabel: tgt.providerLabel,
+      watchOutSynced: targetWatchOutSynced,
+      remindersSynced: targetRemindersSynced,
+      calendarName: usedCalName,
+      remindersListName: usedRemName,
+    });
   }
 
   return {
-    watchOutSynced,
-    remindersSynced,
-    calendarName: usedCalName,
-    remindersListName: usedRemName,
+    watchOutSynced: totalWatchOutSynced,
+    remindersSynced: totalRemindersSynced,
+    calendarName: firstCalName,
+    remindersListName: firstRemName,
+    targetResults,
     warnings,
   };
 }
@@ -2017,17 +3135,29 @@ export async function testAppleSyncConnection(
 export async function syncReportToApple(params: {
   record: RatedThreadRecord | null;
   fallback?: AppleSyncFallbackPayload;
+  siblingReports?: RatedThreadRecord[];
   config?: Partial<AppleSyncConfig>;
 }): Promise<AppleSyncResult> {
   const resolved = resolveEffectiveCredentials(params.config);
-  const extracted = buildSyncItemsFromReport(params.record, params.fallback);
+  const bundle = resolveSyncTargetsBundle({
+    record: params.record,
+    fallback: params.fallback,
+    siblingReports: params.siblingReports,
+    explicitCalendarName: resolved.calendarName,
+    explicitRemindersListName: resolved.remindersListName,
+    mode: 'sync',
+  });
 
-  if (extracted.watchOutEvents.length === 0 && extracted.reminderCards.length === 0) {
+  const totalItems = bundle.targets.reduce(
+    (sum, t) => sum + t.watchOutEvents.length + t.reminderCards.length,
+    0,
+  );
+  if (totalItems === 0) {
     return {
       ok: false,
       transport: process.platform === 'darwin' ? 'macos' : 'caldav',
-      providerLabel: extracted.providerLabel,
-      reportTitle: extracted.reportTitle,
+      providerLabel: bundle.primaryProviderLabel,
+      reportTitle: bundle.reportTitle,
       watchOutSyncedCount: 0,
       eventCardsSyncedCount: 0,
       error:
@@ -2038,19 +3168,16 @@ export async function syncReportToApple(params: {
   const useMacOsNative =
     resolved.mode === 'macos' ||
     (resolved.mode === 'auto' && process.platform === 'darwin');
-  const providerStyle = resolveProviderCalendarStyle(extracted.providerLabel);
-  const targetCalendarName = resolved.calendarName || providerStyle?.targetName || '';
-  const targetRemindersListName = resolved.remindersListName || providerStyle?.targetName || '';
-  const autoCreateProviderCalendar = !resolved.calendarName && Boolean(providerStyle);
-  const autoCreateProviderList = !resolved.remindersListName && Boolean(providerStyle);
+
+  const firstTarget = bundle.targets[0];
 
   if (useMacOsNative) {
     if (process.platform !== 'darwin') {
       return {
         ok: false,
         transport: 'macos',
-        providerLabel: extracted.providerLabel,
-        reportTitle: extracted.reportTitle,
+        providerLabel: bundle.primaryProviderLabel,
+        reportTitle: bundle.reportTitle,
         watchOutSyncedCount: 0,
         eventCardsSyncedCount: 0,
         error:
@@ -2063,28 +3190,74 @@ export async function syncReportToApple(params: {
       remindersSynced?: number;
       calendarName?: string;
       remindersListName?: string;
+      targetResults?: Array<{
+        providerLabel?: string;
+        watchOutSynced?: number;
+        remindersSynced?: number;
+        calendarName?: string;
+        remindersListName?: string;
+      }>;
       warnings?: string[];
     }>(JXA_SYNC_SCRIPT, {
-      providerLabel: extracted.providerLabel,
-      calendarName: targetCalendarName,
-      remindersListName: targetRemindersListName,
-      autoCreateCalendar: autoCreateProviderCalendar,
-      autoCreateList: autoCreateProviderList,
-      providerColorHex: providerStyle?.hexColor6 || '',
-      providerColorRgb: providerStyle?.rgbFloat || null,
-      watchOutEvents: extracted.watchOutEvents,
-      reminderCards: extracted.reminderCards,
+      providerLabel: firstTarget.providerLabel,
+      calendarName: firstTarget.calendarName,
+      remindersListName: firstTarget.remindersListName,
+      autoCreateCalendar: firstTarget.autoCreateCalendar,
+      autoCreateList: firstTarget.autoCreateList,
+      providerColorHex: firstTarget.providerColorHex,
+      providerColorRgb: firstTarget.providerColorRgb,
+      watchOutEvents: firstTarget.watchOutEvents,
+      reminderCards: firstTarget.reminderCards,
+      targets: bundle.targets.map((t) => ({
+        providerLabel: t.providerLabel,
+        calendarName: t.calendarName,
+        remindersListName: t.remindersListName,
+        autoCreateCalendar: t.autoCreateCalendar,
+        autoCreateList: t.autoCreateList,
+        providerColorHex: t.providerColorHex,
+        providerColorRgb: t.providerColorRgb,
+        watchOutEvents: t.watchOutEvents,
+        reminderCards: t.reminderCards,
+      })),
     });
+
+    const targetResults = Array.isArray(osaRes.targetResults) ? osaRes.targetResults : [];
+    const consensusRes = targetResults.find(
+      (r) => (r.providerLabel || '').trim().toLowerCase() === 'consensus',
+    );
+    const syncedProviders = bundle.targets
+      .filter((t) => t.watchOutEvents.length > 0 || t.reminderCards.length > 0)
+      .map((t) => t.providerLabel);
+
+    const expectedWatchTotal = bundle.targets.reduce(
+      (s, t) => s + t.watchOutEvents.length,
+      0,
+    );
+    const expectedRemTotal = bundle.targets.reduce(
+      (s, t) => s + t.reminderCards.length,
+      0,
+    );
 
     return {
       ok: true,
       transport: 'macos',
-      providerLabel: extracted.providerLabel,
-      reportTitle: extracted.reportTitle,
-      watchOutSyncedCount: osaRes.watchOutSynced ?? extracted.watchOutEvents.length,
-      eventCardsSyncedCount: osaRes.remindersSynced ?? extracted.reminderCards.length,
+      providerLabel: bundle.hasConsensusPair ? 'Gemini + Fable' : bundle.primaryProviderLabel,
+      reportTitle: bundle.reportTitle,
+      watchOutSyncedCount: osaRes.watchOutSynced ?? expectedWatchTotal,
+      eventCardsSyncedCount: osaRes.remindersSynced ?? expectedRemTotal,
       calendarName: osaRes.calendarName || undefined,
       remindersListName: osaRes.remindersListName || undefined,
+      ...(bundle.hasConsensusPair
+        ? {
+            consensusWatchOutSyncedCount: consensusRes?.watchOutSynced ?? 0,
+            consensusEventCardsSyncedCount: consensusRes?.remindersSynced ?? 0,
+            consensusCalendarName: consensusRes?.calendarName || CONSENSUS_CALENDAR_NAME,
+            consensusRemindersListName:
+              consensusRes?.remindersListName || CONSENSUS_CALENDAR_NAME,
+          }
+        : {}),
+      syncedProviders,
+      syncedReportIds: bundle.syncedReportIds,
       warnings: Array.isArray(osaRes.warnings) && osaRes.warnings.length > 0 ? osaRes.warnings : undefined,
     };
   }
@@ -2093,8 +3266,8 @@ export async function syncReportToApple(params: {
     return {
       ok: false,
       transport: 'caldav',
-      providerLabel: extracted.providerLabel,
-      reportTitle: extracted.reportTitle,
+      providerLabel: bundle.primaryProviderLabel,
+      reportTitle: bundle.reportTitle,
       watchOutSyncedCount: 0,
       eventCardsSyncedCount: 0,
       error:
@@ -2102,49 +3275,70 @@ export async function syncReportToApple(params: {
     };
   }
 
-  const calDavRes = await syncViaICloudCalDav({
+  const calDavRes = await syncMultiViaICloudCalDav({
     appleId: resolved.appleId,
     appPassword: resolved.appPassword,
-    providerLabel: extracted.providerLabel,
-    calendarName: resolved.calendarName,
-    remindersListName: resolved.remindersListName,
-    watchOutEvents: extracted.watchOutEvents,
-    reminderCards: extracted.reminderCards,
+    targets: bundle.targets,
   });
 
   // If iCloud CalDAV couldn't sync Reminders (due to upgraded Reminders VTODO restriction) AND we are on macOS,
-  // automatically complete the Event Cards sync via native macOS Reminders.app!
+  // automatically complete the Event Cards sync via native macOS Reminders.app across all targets!
   let finalRemindersSynced = calDavRes.remindersSynced;
   let finalRemListName = calDavRes.remindersListName;
   let warnings = calDavRes.warnings;
   let transport: AppleSyncResult['transport'] = 'caldav';
+  const mergedTargetResults = calDavRes.targetResults.map((r) => ({ ...r }));
 
+  const totalReminderCardsRequested = bundle.targets.reduce(
+    (s, t) => s + t.reminderCards.length,
+    0,
+  );
   if (
     process.platform === 'darwin' &&
-    extracted.reminderCards.length > 0 &&
+    totalReminderCardsRequested > 0 &&
     calDavRes.remindersSynced === 0
   ) {
     try {
       const remFallback = await runOsaScriptJson<{
         remindersSynced?: number;
         remindersListName?: string;
+        targetResults?: Array<{
+          providerLabel?: string;
+          remindersSynced?: number;
+          remindersListName?: string;
+        }>;
         warnings?: string[];
       }>(JXA_SYNC_SCRIPT, {
-        providerLabel: extracted.providerLabel,
-        calendarName: targetCalendarName,
-        remindersListName: targetRemindersListName,
-        autoCreateCalendar: false,
-        autoCreateList: autoCreateProviderList,
-        providerColorHex: providerStyle?.hexColor6 || '',
-        providerColorRgb: providerStyle?.rgbFloat || null,
-        watchOutEvents: [],
-        reminderCards: extracted.reminderCards,
+        targets: bundle.targets.map((t) => ({
+          providerLabel: t.providerLabel,
+          calendarName: t.calendarName,
+          remindersListName: t.remindersListName,
+          autoCreateCalendar: false,
+          autoCreateList: t.autoCreateList,
+          providerColorHex: t.providerColorHex,
+          providerColorRgb: t.providerColorRgb,
+          watchOutEvents: [],
+          reminderCards: t.reminderCards,
+        })),
       });
       if ((remFallback.remindersSynced ?? 0) > 0) {
         finalRemindersSynced = remFallback.remindersSynced ?? 0;
         finalRemListName = remFallback.remindersListName || finalRemListName;
         transport = 'hybrid';
         warnings = warnings.filter((w) => !w.includes('VTODO'));
+        if (Array.isArray(remFallback.targetResults)) {
+          for (const tr of remFallback.targetResults) {
+            const match = mergedTargetResults.find(
+              (m) =>
+                m.providerLabel.toLowerCase() ===
+                (tr.providerLabel || '').trim().toLowerCase(),
+            );
+            if (match) {
+              match.remindersSynced = tr.remindersSynced ?? match.remindersSynced;
+              match.remindersListName = tr.remindersListName || match.remindersListName;
+            }
+          }
+        }
         if (Array.isArray(remFallback.warnings) && remFallback.warnings.length > 0) {
           warnings.push(...remFallback.warnings);
         }
@@ -2154,15 +3348,33 @@ export async function syncReportToApple(params: {
     }
   }
 
+  const consensusRes = mergedTargetResults.find(
+    (r) => r.providerLabel.trim().toLowerCase() === 'consensus',
+  );
+  const syncedProviders = bundle.targets
+    .filter((t) => t.watchOutEvents.length > 0 || t.reminderCards.length > 0)
+    .map((t) => t.providerLabel);
+
   return {
     ok: calDavRes.watchOutSynced > 0 || finalRemindersSynced > 0,
     transport,
-    providerLabel: extracted.providerLabel,
-    reportTitle: extracted.reportTitle,
+    providerLabel: bundle.hasConsensusPair ? 'Gemini + Fable' : bundle.primaryProviderLabel,
+    reportTitle: bundle.reportTitle,
     watchOutSyncedCount: calDavRes.watchOutSynced,
     eventCardsSyncedCount: finalRemindersSynced,
     calendarName: calDavRes.calendarName,
     remindersListName: finalRemListName,
+    ...(bundle.hasConsensusPair
+      ? {
+          consensusWatchOutSyncedCount: consensusRes?.watchOutSynced ?? 0,
+          consensusEventCardsSyncedCount: consensusRes?.remindersSynced ?? 0,
+          consensusCalendarName: consensusRes?.calendarName || CONSENSUS_CALENDAR_NAME,
+          consensusRemindersListName:
+            consensusRes?.remindersListName || CONSENSUS_CALENDAR_NAME,
+        }
+      : {}),
+    syncedProviders,
+    syncedReportIds: bundle.syncedReportIds,
     warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
@@ -2354,31 +3566,37 @@ async function queryCalDavTodos(
   return parseCalDavReportResources(res.text, collectionUrl, 'VTODO');
 }
 
-async function unsyncViaICloudCalDav(params: {
+interface CalDavTargetUnsyncSummary {
+  providerLabel: string;
+  watchOutRemoved: number;
+  remindersRemoved: number;
+}
+
+async function unsyncMultiViaICloudCalDav(params: {
   appleId: string;
   appPassword: string;
-  providerLabel: string;
-  calendarName?: string;
-  remindersListName?: string;
-  watchOutEvents: WatchOutSyncPayloadItem[];
-  reminderCards: ReminderCardSyncPayloadItem[];
+  targets: AppleSyncTargetPayload[];
 }): Promise<{
   watchOutRemoved: number;
   remindersRemoved: number;
+  targetResults: CalDavTargetUnsyncSummary[];
   warnings: string[];
 }> {
-  const { appleId, appPassword, watchOutEvents, reminderCards } = params;
+  const { appleId, appPassword, targets } = params;
   const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
+  const pushWarning = (msg: string) => {
+    if (!seenWarnings.has(msg)) {
+      seenWarnings.add(msg);
+      warnings.push(msg);
+    }
+  };
+
   const { calendarCollections, reminderCollections } = await discoverICloudCollections(
     appleId,
     appPassword,
   );
   const authHeader = `Basic ${Buffer.from(`${appleId}:${appPassword}`, 'utf-8').toString('base64')}`;
-
-  const providerStyle = resolveProviderCalendarStyle(params.providerLabel);
-  const explicitCalName = (params.calendarName || '').trim().toLowerCase();
-  const explicitRemName = (params.remindersListName || '').trim().toLowerCase();
-  const providerCalName = (providerStyle?.targetName || '').trim().toLowerCase();
 
   const sortCollections = (
     cols: CalDavCollection[],
@@ -2395,150 +3613,85 @@ async function unsyncViaICloudCalDav(params: {
     return [...cols].sort((a, b) => score(a) - score(b));
   };
 
-  let watchOutRemoved = 0;
-  let remindersRemoved = 0;
+  let totalWatchOutRemoved = 0;
+  let totalRemindersRemoved = 0;
+  const targetResults: CalDavTargetUnsyncSummary[] = [];
 
-  if (watchOutEvents.length > 0 && calendarCollections.length > 0) {
-    const orderedCals = sortCollections(calendarCollections, explicitCalName, providerCalName);
-    let remainingEvents = [...watchOutEvents];
-    for (const col of orderedCals) {
-      if (remainingEvents.length === 0) break;
-      const stillRemaining: WatchOutSyncPayloadItem[] = [];
-      await Promise.all(
-        remainingEvents.map(async (ev) => {
-          const icsUrl = `${col.url}${encodeURIComponent(ev.uid)}.ics`;
-          const delRes = await calDavFetch(icsUrl, authHeader, { method: 'DELETE' });
-          if ((delRes.status >= 200 && delRes.status < 300) || delRes.status === 204) {
-            watchOutRemoved += 1;
-            return;
-          }
-          if (delRes.status !== 404 && delRes.status !== 410 && delRes.status >= 400) {
-            warnings.push(
-              `Calendar DELETE for "${ev.summary}" in "${col.displayName}" returned HTTP ${delRes.status}.`,
-            );
-          }
-          stillRemaining.push(ev);
-        }),
-      );
+  for (const tgt of targets) {
+    let targetWatchRemoved = 0;
+    let targetRemRemoved = 0;
 
-      // Fallback via CalDAV REPORT for events originally synced by MacBook Calendar.app
-      // (which uses Apple-generated UUID .ics filenames instead of pa-watchout-*.ics).
-      if (stillRemaining.length > 0) {
-        const queried = await queryCalDavEventsInRange(col.url, authHeader, stillRemaining);
-        if (queried.length > 0) {
-          const urlsToDelete = new Set<string>();
-          const matchedEventUids = new Set<string>();
-          for (const ev of stillRemaining) {
-            const targetSummaryNorm = normalizeCompareText(ev.summary);
-            const legacySummaryNorm = ev.legacySummary
-              ? normalizeCompareText(ev.legacySummary)
-              : '';
-            const targetStart = new Date(ev.startIso);
-            const uidTag = `[PA-UID:${ev.uid}]`;
-            for (const resItem of queried) {
-              const uidMatch =
-                resItem.uid === ev.uid ||
-                resItem.uid.startsWith(`${ev.uid}@`) ||
-                resItem.description.includes(uidTag);
-              const resSummaryNorm = normalizeCompareText(resItem.summary);
-              const summaryMatches =
-                resSummaryNorm === targetSummaryNorm ||
-                (Boolean(legacySummaryNorm) && resSummaryNorm === legacySummaryNorm);
-              let contentMatch = false;
-              if (!uidMatch && summaryMatches) {
-                const hasWindowLine = resItem.description.includes('WatchOut Window: ');
-                const windowMatched = Boolean(
-                  ev.rawDateLabel &&
-                    resItem.description.includes(`WatchOut Window: ${ev.rawDateLabel}`),
-                );
-                const descMatched =
-                  normalizeCompareText(resItem.description) === normalizeCompareText(ev.description);
-                if (windowMatched || descMatched) {
-                  contentMatch = true;
-                } else if (!hasWindowLine || !ev.rawDateLabel) {
-                  const candStart = parseIcsDateToLocalDate(resItem.dtStartRaw);
-                  if (isSameOrAdjacentCalendarDay(candStart, targetStart)) {
-                    contentMatch = true;
-                  }
-                }
-              }
-              if (uidMatch || contentMatch) {
-                urlsToDelete.add(resItem.url);
-                matchedEventUids.add(ev.uid);
-              }
-            }
-          }
+    const explicitCalName = tgt.explicitCalendarName.trim().toLowerCase();
+    const explicitRemName = tgt.explicitRemindersListName.trim().toLowerCase();
+    const providerCalName = tgt.calendarName.trim().toLowerCase();
+    const providerRemName = tgt.remindersListName.trim().toLowerCase();
 
-          if (urlsToDelete.size > 0) {
-            await Promise.all(
-              Array.from(urlsToDelete).map(async (targetUrl) => {
-                const delRes = await calDavFetch(targetUrl, authHeader, { method: 'DELETE' });
-                if ((delRes.status >= 200 && delRes.status < 300) || delRes.status === 204) {
-                  watchOutRemoved += 1;
-                }
-              }),
-            );
-          }
-          remainingEvents = stillRemaining.filter((ev) => !matchedEventUids.has(ev.uid));
-          continue;
-        }
-      }
-
-      remainingEvents = stillRemaining;
-    }
-  }
-
-  if (reminderCards.length > 0) {
-    if (reminderCollections.length === 0) {
-      warnings.push(
-        'Apple restricts CalDAV access to upgraded iCloud Reminders on Windows; Calendar WatchOut events were removed, while Event Cards in iPhone Reminders must be removed on Mac or iPhone.',
-      );
-    } else {
-      const orderedRems = sortCollections(reminderCollections, explicitRemName, providerCalName);
-      let remainingCards = [...reminderCards];
-      for (const col of orderedRems) {
-        if (remainingCards.length === 0) break;
-        const stillRemaining: ReminderCardSyncPayloadItem[] = [];
+    if (tgt.watchOutEvents.length > 0 && calendarCollections.length > 0) {
+      const orderedCals = sortCollections(calendarCollections, explicitCalName, providerCalName);
+      let remainingEvents = [...tgt.watchOutEvents];
+      for (const col of orderedCals) {
+        if (remainingEvents.length === 0) break;
+        const stillRemaining: WatchOutSyncPayloadItem[] = [];
         await Promise.all(
-          remainingCards.map(async (card) => {
-            const icsUrl = `${col.url}${encodeURIComponent(card.uid)}.ics`;
+          remainingEvents.map(async (ev) => {
+            const icsUrl = `${col.url}${encodeURIComponent(ev.uid)}.ics`;
             const delRes = await calDavFetch(icsUrl, authHeader, { method: 'DELETE' });
             if ((delRes.status >= 200 && delRes.status < 300) || delRes.status === 204) {
-              remindersRemoved += 1;
+              targetWatchRemoved += 1;
               return;
             }
             if (delRes.status !== 404 && delRes.status !== 410 && delRes.status >= 400) {
-              warnings.push(
-                `Reminders DELETE for "${card.title}" in "${col.displayName}" returned HTTP ${delRes.status}.`,
+              pushWarning(
+                `Calendar DELETE for "${ev.summary}" in "${col.displayName}" returned HTTP ${delRes.status}.`,
               );
             }
-            stillRemaining.push(card);
+            stillRemaining.push(ev);
           }),
         );
 
         if (stillRemaining.length > 0) {
-          const queried = await queryCalDavTodos(col.url, authHeader);
+          const queried = await queryCalDavEventsInRange(col.url, authHeader, stillRemaining);
           if (queried.length > 0) {
             const urlsToDelete = new Set<string>();
-            const matchedCardUids = new Set<string>();
-            for (const card of stillRemaining) {
-              const targetTitleNorm = normalizeCompareText(card.title);
-              const uidTag = `[PA-UID:${card.uid}]`;
+            const matchedEventUids = new Set<string>();
+            for (const ev of stillRemaining) {
+              const targetSummaryNorm = normalizeCompareText(ev.summary);
+              const legacySummaryNorm = ev.legacySummary
+                ? normalizeCompareText(ev.legacySummary)
+                : '';
+              const targetStart = new Date(ev.startIso);
+              const uidTag = `[PA-UID:${ev.uid}]`;
               for (const resItem of queried) {
                 const uidMatch =
-                  resItem.uid === card.uid ||
-                  resItem.uid.startsWith(`${card.uid}@`) ||
+                  resItem.uid === ev.uid ||
+                  resItem.uid.startsWith(`${ev.uid}@`) ||
                   resItem.description.includes(uidTag);
-                const contentMatch =
-                  !uidMatch &&
-                  normalizeCompareText(resItem.summary) === targetTitleNorm &&
-                  resItem.description.includes('Provider: ') &&
-                  ((!card.whenLabel && !card.category) ||
-                    (card.whenLabel && resItem.description.includes(`When: ${card.whenLabel}`)) ||
-                    (card.category && resItem.description.includes(`Domain: ${card.category}`)));
+                const resSummaryNorm = normalizeCompareText(resItem.summary);
+                const summaryMatches =
+                  resSummaryNorm === targetSummaryNorm ||
+                  (Boolean(legacySummaryNorm) && resSummaryNorm === legacySummaryNorm);
+                let contentMatch = false;
+                if (!uidMatch && summaryMatches) {
+                  const hasWindowLine = resItem.description.includes('WatchOut Window: ');
+                  const windowMatched = Boolean(
+                    ev.rawDateLabel &&
+                      resItem.description.includes(`WatchOut Window: ${ev.rawDateLabel}`),
+                  );
+                  const descMatched =
+                    normalizeCompareText(resItem.description) ===
+                    normalizeCompareText(ev.description);
+                  if (windowMatched || descMatched) {
+                    contentMatch = true;
+                  } else if (!hasWindowLine || !ev.rawDateLabel) {
+                    const candStart = parseIcsDateToLocalDate(resItem.dtStartRaw);
+                    if (isSameOrAdjacentCalendarDay(candStart, targetStart)) {
+                      contentMatch = true;
+                    }
+                  }
+                }
                 if (uidMatch || contentMatch) {
                   urlsToDelete.add(resItem.url);
-                  matchedCardUids.add(card.uid);
+                  matchedEventUids.add(ev.uid);
                 }
               }
             }
@@ -2548,38 +3701,146 @@ async function unsyncViaICloudCalDav(params: {
                 Array.from(urlsToDelete).map(async (targetUrl) => {
                   const delRes = await calDavFetch(targetUrl, authHeader, { method: 'DELETE' });
                   if ((delRes.status >= 200 && delRes.status < 300) || delRes.status === 204) {
-                    remindersRemoved += 1;
+                    targetWatchRemoved += 1;
                   }
                 }),
               );
             }
-            remainingCards = stillRemaining.filter((c) => !matchedCardUids.has(c.uid));
+            remainingEvents = stillRemaining.filter((ev) => !matchedEventUids.has(ev.uid));
             continue;
           }
         }
 
-        remainingCards = stillRemaining;
+        remainingEvents = stillRemaining;
       }
     }
+
+    if (tgt.reminderCards.length > 0) {
+      if (reminderCollections.length === 0) {
+        pushWarning(
+          'Apple restricts CalDAV access to upgraded iCloud Reminders on Windows; Calendar WatchOut events were removed, while Event Cards in iPhone Reminders must be removed on Mac or iPhone.',
+        );
+      } else {
+        const orderedRems = sortCollections(
+          reminderCollections,
+          explicitRemName,
+          providerRemName,
+        );
+        let remainingCards = [...tgt.reminderCards];
+        for (const col of orderedRems) {
+          if (remainingCards.length === 0) break;
+          const stillRemaining: ReminderCardSyncPayloadItem[] = [];
+          await Promise.all(
+            remainingCards.map(async (card) => {
+              const icsUrl = `${col.url}${encodeURIComponent(card.uid)}.ics`;
+              const delRes = await calDavFetch(icsUrl, authHeader, { method: 'DELETE' });
+              if ((delRes.status >= 200 && delRes.status < 300) || delRes.status === 204) {
+                targetRemRemoved += 1;
+                return;
+              }
+              if (delRes.status !== 404 && delRes.status !== 410 && delRes.status >= 400) {
+                pushWarning(
+                  `Reminders DELETE for "${card.title}" in "${col.displayName}" returned HTTP ${delRes.status}.`,
+                );
+              }
+              stillRemaining.push(card);
+            }),
+          );
+
+          if (stillRemaining.length > 0) {
+            const queried = await queryCalDavTodos(col.url, authHeader);
+            if (queried.length > 0) {
+              const urlsToDelete = new Set<string>();
+              const matchedCardUids = new Set<string>();
+              for (const card of stillRemaining) {
+                const targetTitleNorm = normalizeCompareText(card.title);
+                const uidTag = `[PA-UID:${card.uid}]`;
+                for (const resItem of queried) {
+                  const uidMatch =
+                    resItem.uid === card.uid ||
+                    resItem.uid.startsWith(`${card.uid}@`) ||
+                    resItem.description.includes(uidTag);
+                  const contentMatch =
+                    !uidMatch &&
+                    normalizeCompareText(resItem.summary) === targetTitleNorm &&
+                    resItem.description.includes('Provider: ') &&
+                    ((!card.whenLabel && !card.category) ||
+                      (card.whenLabel &&
+                        resItem.description.includes(`When: ${card.whenLabel}`)) ||
+                      (card.category &&
+                        resItem.description.includes(`Domain: ${card.category}`)));
+                  if (uidMatch || contentMatch) {
+                    urlsToDelete.add(resItem.url);
+                    matchedCardUids.add(card.uid);
+                  }
+                }
+              }
+
+              if (urlsToDelete.size > 0) {
+                await Promise.all(
+                  Array.from(urlsToDelete).map(async (targetUrl) => {
+                    const delRes = await calDavFetch(targetUrl, authHeader, {
+                      method: 'DELETE',
+                    });
+                    if ((delRes.status >= 200 && delRes.status < 300) || delRes.status === 204) {
+                      targetRemRemoved += 1;
+                    }
+                  }),
+                );
+              }
+              remainingCards = stillRemaining.filter((c) => !matchedCardUids.has(c.uid));
+              continue;
+            }
+          }
+
+          remainingCards = stillRemaining;
+        }
+      }
+    }
+
+    totalWatchOutRemoved += targetWatchRemoved;
+    totalRemindersRemoved += targetRemRemoved;
+    targetResults.push({
+      providerLabel: tgt.providerLabel,
+      watchOutRemoved: targetWatchRemoved,
+      remindersRemoved: targetRemRemoved,
+    });
   }
 
-  return { watchOutRemoved, remindersRemoved, warnings };
+  return {
+    watchOutRemoved: totalWatchOutRemoved,
+    remindersRemoved: totalRemindersRemoved,
+    targetResults,
+    warnings,
+  };
 }
 
 export async function unsyncReportFromApple(params: {
   record: RatedThreadRecord | null;
   fallback?: AppleSyncFallbackPayload;
+  siblingReports?: RatedThreadRecord[];
   config?: Partial<AppleSyncConfig>;
 }): Promise<AppleUnsyncResult> {
   const resolved = resolveEffectiveCredentials(params.config);
-  const extracted = buildSyncItemsFromReport(params.record, params.fallback);
+  const bundle = resolveSyncTargetsBundle({
+    record: params.record,
+    fallback: params.fallback,
+    siblingReports: params.siblingReports,
+    explicitCalendarName: resolved.calendarName,
+    explicitRemindersListName: resolved.remindersListName,
+    mode: 'unsync',
+  });
 
-  if (extracted.watchOutEvents.length === 0 && extracted.reminderCards.length === 0) {
+  const totalItems = bundle.targets.reduce(
+    (sum, t) => sum + t.watchOutEvents.length + t.reminderCards.length,
+    0,
+  );
+  if (totalItems === 0) {
     return {
       ok: true,
       transport: process.platform === 'darwin' ? 'macos' : 'caldav',
-      providerLabel: extracted.providerLabel,
-      reportTitle: extracted.reportTitle,
+      providerLabel: bundle.primaryProviderLabel,
+      reportTitle: bundle.reportTitle,
       watchOutRemovedCount: 0,
       eventCardsRemovedCount: 0,
     };
@@ -2588,17 +3849,15 @@ export async function unsyncReportFromApple(params: {
   const useMacOsNative =
     resolved.mode === 'macos' ||
     (resolved.mode === 'auto' && process.platform === 'darwin');
-  const providerStyle = resolveProviderCalendarStyle(extracted.providerLabel);
-  const targetCalendarName = resolved.calendarName || providerStyle?.targetName || '';
-  const targetRemindersListName = resolved.remindersListName || providerStyle?.targetName || '';
+  const firstTarget = bundle.targets[0];
 
   if (useMacOsNative) {
     if (process.platform !== 'darwin') {
       return {
         ok: false,
         transport: 'macos',
-        providerLabel: extracted.providerLabel,
-        reportTitle: extracted.reportTitle,
+        providerLabel: bundle.primaryProviderLabel,
+        reportTitle: bundle.reportTitle,
         watchOutRemovedCount: 0,
         eventCardsRemovedCount: 0,
         error:
@@ -2609,22 +3868,45 @@ export async function unsyncReportFromApple(params: {
     const osaRes = await runOsaScriptJson<{
       watchOutRemoved?: number;
       remindersRemoved?: number;
+      targetResults?: Array<{
+        providerLabel?: string;
+        watchOutRemoved?: number;
+        remindersRemoved?: number;
+      }>;
       warnings?: string[];
     }>(JXA_UNSYNC_SCRIPT, {
-      providerLabel: extracted.providerLabel,
-      calendarName: targetCalendarName,
-      remindersListName: targetRemindersListName,
-      watchOutEvents: extracted.watchOutEvents,
-      reminderCards: extracted.reminderCards,
+      providerLabel: firstTarget.providerLabel,
+      calendarName: firstTarget.calendarName,
+      remindersListName: firstTarget.remindersListName,
+      watchOutEvents: firstTarget.watchOutEvents,
+      reminderCards: firstTarget.reminderCards,
+      targets: bundle.targets.map((t) => ({
+        providerLabel: t.providerLabel,
+        calendarName: t.calendarName,
+        remindersListName: t.remindersListName,
+        watchOutEvents: t.watchOutEvents,
+        reminderCards: t.reminderCards,
+      })),
     });
+
+    const targetResults = Array.isArray(osaRes.targetResults) ? osaRes.targetResults : [];
+    const consensusRes = targetResults.find(
+      (r) => (r.providerLabel || '').trim().toLowerCase() === 'consensus',
+    );
 
     return {
       ok: true,
       transport: 'macos',
-      providerLabel: extracted.providerLabel,
-      reportTitle: extracted.reportTitle,
+      providerLabel: bundle.primaryProviderLabel,
+      reportTitle: bundle.reportTitle,
       watchOutRemovedCount: osaRes.watchOutRemoved ?? 0,
       eventCardsRemovedCount: osaRes.remindersRemoved ?? 0,
+      ...(consensusRes
+        ? {
+            consensusWatchOutRemovedCount: consensusRes.watchOutRemoved ?? 0,
+            consensusEventCardsRemovedCount: consensusRes.remindersRemoved ?? 0,
+          }
+        : {}),
       warnings: Array.isArray(osaRes.warnings) && osaRes.warnings.length > 0 ? osaRes.warnings : undefined,
     };
   }
@@ -2633,8 +3915,8 @@ export async function unsyncReportFromApple(params: {
     return {
       ok: false,
       transport: 'caldav',
-      providerLabel: extracted.providerLabel,
-      reportTitle: extracted.reportTitle,
+      providerLabel: bundle.primaryProviderLabel,
+      reportTitle: bundle.reportTitle,
       watchOutRemovedCount: 0,
       eventCardsRemovedCount: 0,
       error:
@@ -2642,39 +3924,58 @@ export async function unsyncReportFromApple(params: {
     };
   }
 
-  const calDavRes = await unsyncViaICloudCalDav({
+  const calDavRes = await unsyncMultiViaICloudCalDav({
     appleId: resolved.appleId,
     appPassword: resolved.appPassword,
-    providerLabel: extracted.providerLabel,
-    calendarName: resolved.calendarName,
-    remindersListName: resolved.remindersListName,
-    watchOutEvents: extracted.watchOutEvents,
-    reminderCards: extracted.reminderCards,
+    targets: bundle.targets,
   });
 
   let finalRemindersRemoved = calDavRes.remindersRemoved;
   const warnings = [...calDavRes.warnings];
   let transport: AppleUnsyncResult['transport'] = 'caldav';
+  const mergedTargetResults = calDavRes.targetResults.map((r) => ({ ...r }));
 
+  const totalReminderCardsRequested = bundle.targets.reduce(
+    (s, t) => s + t.reminderCards.length,
+    0,
+  );
   if (
     process.platform === 'darwin' &&
-    extracted.reminderCards.length > 0 &&
+    totalReminderCardsRequested > 0 &&
     calDavRes.remindersRemoved === 0
   ) {
     try {
       const remFallback = await runOsaScriptJson<{
         remindersRemoved?: number;
+        targetResults?: Array<{
+          providerLabel?: string;
+          remindersRemoved?: number;
+        }>;
         warnings?: string[];
       }>(JXA_UNSYNC_SCRIPT, {
-        providerLabel: extracted.providerLabel,
-        calendarName: targetCalendarName,
-        remindersListName: targetRemindersListName,
-        watchOutEvents: [],
-        reminderCards: extracted.reminderCards,
+        targets: bundle.targets.map((t) => ({
+          providerLabel: t.providerLabel,
+          calendarName: t.calendarName,
+          remindersListName: t.remindersListName,
+          watchOutEvents: [],
+          reminderCards: t.reminderCards,
+        })),
       });
       if ((remFallback.remindersRemoved ?? 0) > 0) {
         finalRemindersRemoved = remFallback.remindersRemoved ?? 0;
         transport = 'hybrid';
+      }
+      if (Array.isArray(remFallback.targetResults)) {
+        for (const tr of remFallback.targetResults) {
+          const match = mergedTargetResults.find(
+            (m) =>
+              m.providerLabel.toLowerCase() ===
+              (tr.providerLabel || '').trim().toLowerCase(),
+          );
+          if (match) {
+            match.remindersRemoved = tr.remindersRemoved ?? match.remindersRemoved;
+          }
+        }
       }
       if (Array.isArray(remFallback.warnings) && remFallback.warnings.length > 0) {
         warnings.push(...remFallback.warnings);
@@ -2684,13 +3985,23 @@ export async function unsyncReportFromApple(params: {
     }
   }
 
+  const consensusRes = mergedTargetResults.find(
+    (r) => r.providerLabel.trim().toLowerCase() === 'consensus',
+  );
+
   return {
     ok: true,
     transport,
-    providerLabel: extracted.providerLabel,
-    reportTitle: extracted.reportTitle,
+    providerLabel: bundle.primaryProviderLabel,
+    reportTitle: bundle.reportTitle,
     watchOutRemovedCount: calDavRes.watchOutRemoved,
     eventCardsRemovedCount: finalRemindersRemoved,
+    ...(consensusRes
+      ? {
+          consensusWatchOutRemovedCount: consensusRes.watchOutRemoved,
+          consensusEventCardsRemovedCount: consensusRes.remindersRemoved,
+        }
+      : {}),
     warnings: warnings.length > 0 ? warnings : undefined,
   };
 }

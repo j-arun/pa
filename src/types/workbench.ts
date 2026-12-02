@@ -252,6 +252,12 @@ export interface AppleSyncResult {
   eventCardsSyncedCount: number;
   calendarName?: string;
   remindersListName?: string;
+  consensusWatchOutSyncedCount?: number;
+  consensusEventCardsSyncedCount?: number;
+  consensusCalendarName?: string;
+  consensusRemindersListName?: string;
+  syncedProviders?: string[];
+  syncedReportIds?: string[];
   warnings?: string[];
   error?: string;
 }
@@ -263,6 +269,8 @@ export interface AppleUnsyncResult {
   reportTitle: string;
   watchOutRemovedCount: number;
   eventCardsRemovedCount: number;
+  consensusWatchOutRemovedCount?: number;
+  consensusEventCardsRemovedCount?: number;
   warnings?: string[];
   error?: string;
 }

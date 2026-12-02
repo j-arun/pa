@@ -297,10 +297,18 @@ async function startServer() {
   app.post('/api/reports/:id/sync-apple', async (req, res) => {
     try {
       const reportId = decodeURIComponent(req.params.id || '');
-      const { reportsDir, mode, record: clientRecord, fallback, appleSync } = (req.body || {}) as {
+      const {
+        reportsDir,
+        mode,
+        record: clientRecord,
+        siblingRecords,
+        fallback,
+        appleSync,
+      } = (req.body || {}) as {
         reportsDir?: string;
         mode?: string;
         record?: RatedThreadRecord;
+        siblingRecords?: RatedThreadRecord[];
         fallback?: AppleSyncFallbackPayload;
         appleSync?: WorkbenchSettings['appleSync'];
       };
@@ -314,6 +322,19 @@ async function startServer() {
       const diskRecord = getStoredReportById(reportId, targetDir, layout);
       const effectiveRecord =
         diskRecord ?? (clientRecord && Array.isArray(clientRecord.turns) ? clientRecord : null);
+
+      const diskReports = listStoredReports(targetDir, layout).reports;
+      const siblingById = new Map<string, RatedThreadRecord>();
+      for (const r of diskReports) {
+        if (r?.id) siblingById.set(r.id, r);
+      }
+      if (Array.isArray(siblingRecords)) {
+        for (const r of siblingRecords) {
+          if (r?.id && !siblingById.has(r.id) && Array.isArray(r.turns)) {
+            siblingById.set(r.id, r);
+          }
+        }
+      }
 
       const storedApple = readLocalConfigFile().config.appleSync;
       const effectiveConfig = {
@@ -333,6 +354,7 @@ async function startServer() {
       const result = await syncReportToApple({
         record: effectiveRecord,
         fallback,
+        siblingReports: Array.from(siblingById.values()),
         config: effectiveConfig,
       });
 
@@ -351,10 +373,18 @@ async function startServer() {
   app.post('/api/reports/:id/unsync-apple', async (req, res) => {
     try {
       const reportId = decodeURIComponent(req.params.id || '');
-      const { reportsDir, mode, record: clientRecord, fallback, appleSync } = (req.body || {}) as {
+      const {
+        reportsDir,
+        mode,
+        record: clientRecord,
+        siblingRecords,
+        fallback,
+        appleSync,
+      } = (req.body || {}) as {
         reportsDir?: string;
         mode?: string;
         record?: RatedThreadRecord;
+        siblingRecords?: RatedThreadRecord[];
         fallback?: AppleSyncFallbackPayload;
         appleSync?: WorkbenchSettings['appleSync'];
       };
@@ -368,6 +398,19 @@ async function startServer() {
       const diskRecord = getStoredReportById(reportId, targetDir, layout);
       const effectiveRecord =
         diskRecord ?? (clientRecord && Array.isArray(clientRecord.turns) ? clientRecord : null);
+
+      const diskReports = listStoredReports(targetDir, layout).reports;
+      const siblingById = new Map<string, RatedThreadRecord>();
+      for (const r of diskReports) {
+        if (r?.id) siblingById.set(r.id, r);
+      }
+      if (Array.isArray(siblingRecords)) {
+        for (const r of siblingRecords) {
+          if (r?.id && !siblingById.has(r.id) && Array.isArray(r.turns)) {
+            siblingById.set(r.id, r);
+          }
+        }
+      }
 
       const storedApple = readLocalConfigFile().config.appleSync;
       const effectiveConfig = {
@@ -387,6 +430,7 @@ async function startServer() {
       const result = await unsyncReportFromApple({
         record: effectiveRecord,
         fallback,
+        siblingReports: Array.from(siblingById.values()),
         config: effectiveConfig,
       });
 

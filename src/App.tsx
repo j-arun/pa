@@ -995,6 +995,22 @@ export default function App() {
         }
       }
 
+      const siblingRecords = ratedThreads.filter((r) => {
+        if (!r || r.id === resolvedRecord.id) return false;
+        const rQ = r.turns.find((t) => t.role === 'user');
+        const rMonth = (rQ?.threadMonth || '').trim().toLowerCase();
+        const targetMonth = (qTurn?.threadMonth || '').trim().toLowerCase();
+        const rYear = rQ?.threadYear;
+        const targetYear = qTurn?.threadYear;
+        const rDomain = rQ?.promptDomain ?? 'astrology';
+        const targetDomain = domain ?? 'astrology';
+        return (
+          rDomain === targetDomain &&
+          (!targetMonth || !rMonth || rMonth === targetMonth) &&
+          (!targetYear || !rYear || rYear === targetYear)
+        );
+      });
+
       setSyncingReportIds((prev) => ({ ...prev, [targetId]: true }));
       try {
         const res = await fetch(`/api/reports/${encodeURIComponent(targetId)}/sync-apple`, {
@@ -1006,6 +1022,7 @@ export default function App() {
               ? settingsRef.current.prodReportsDir
               : settingsRef.current.reportsDir,
             record: resolvedRecord,
+            siblingRecords,
             fallback: {
               title: qTurn?.threadName,
               providerLabel,
@@ -1036,9 +1053,25 @@ export default function App() {
           return;
         }
 
-        setSyncedReportIds((prev) => ({ ...prev, [targetId]: true }));
+        setSyncedReportIds((prev) => {
+          const next = { ...prev, [targetId]: true };
+          if (Array.isArray(data.syncedReportIds)) {
+            for (const sid of data.syncedReportIds) {
+              if (sid) next[sid] = true;
+            }
+          }
+          return next;
+        });
         const syncNote = data.warnings?.length ? ` · ${data.warnings[0]}` : '';
-        const summaryLine = `Calendar: ${data.watchOutSyncedCount} WatchOut · Reminders: ${data.eventCardsSyncedCount} Cards (${data.providerLabel || providerLabel})${syncNote}`;
+        const hasConsensusPair =
+          data.consensusWatchOutSyncedCount !== undefined ||
+          data.consensusEventCardsSyncedCount !== undefined;
+        const consensusTotal =
+          (data.consensusWatchOutSyncedCount || 0) +
+          (data.consensusEventCardsSyncedCount || 0);
+        const summaryLine = hasConsensusPair
+          ? `Gemini, Fable & Consensus (Red): ${data.watchOutSyncedCount} Calendar · ${data.eventCardsSyncedCount} Reminders (${consensusTotal} High Priority Consensus)${syncNote}`
+          : `Calendar: ${data.watchOutSyncedCount} WatchOut · Reminders: ${data.eventCardsSyncedCount} Cards (${data.providerLabel || providerLabel})${syncNote}`;
         pushContextLog(
           data.warnings && data.warnings.length > 0 ? 'info' : 'success',
           summaryLine,
@@ -1162,6 +1195,22 @@ export default function App() {
         }
       }
 
+      const siblingRecords = ratedThreads.filter((r) => {
+        if (!r || r.id === resolvedRecord.id) return false;
+        const rQ = r.turns.find((t) => t.role === 'user');
+        const rMonth = (rQ?.threadMonth || '').trim().toLowerCase();
+        const targetMonth = (qTurn?.threadMonth || '').trim().toLowerCase();
+        const rYear = rQ?.threadYear;
+        const targetYear = qTurn?.threadYear;
+        const rDomain = rQ?.promptDomain ?? 'astrology';
+        const targetDomain = domain ?? 'astrology';
+        return (
+          rDomain === targetDomain &&
+          (!targetMonth || !rMonth || rMonth === targetMonth) &&
+          (!targetYear || !rYear || rYear === targetYear)
+        );
+      });
+
       setUnsyncingReportIds((prev) => ({ ...prev, [targetId]: true }));
       try {
         const res = await fetch(`/api/reports/${encodeURIComponent(targetId)}/unsync-apple`, {
@@ -1173,6 +1222,7 @@ export default function App() {
               ? settingsRef.current.prodReportsDir
               : settingsRef.current.reportsDir,
             record: resolvedRecord,
+            siblingRecords,
             fallback: {
               title: qTurn?.threadName,
               providerLabel,
@@ -1212,10 +1262,15 @@ export default function App() {
 
         const totalRemoved =
           (data.watchOutRemovedCount || 0) + (data.eventCardsRemovedCount || 0);
+        const consensusRemoved =
+          (data.consensusWatchOutRemovedCount || 0) +
+          (data.consensusEventCardsRemovedCount || 0);
+        const consensusNote =
+          consensusRemoved > 0 ? ` · incl. ${consensusRemoved} Consensus` : '';
         const unsyncNote = data.warnings?.length ? ` · ${data.warnings[0]}` : '';
         const summaryLine =
           (totalRemoved > 0
-            ? `Removed ${data.watchOutRemovedCount} Calendar & ${data.eventCardsRemovedCount} Reminders (${data.providerLabel || providerLabel})`
+            ? `Removed ${data.watchOutRemovedCount} Calendar & ${data.eventCardsRemovedCount} Reminders (${data.providerLabel || providerLabel}${consensusNote})`
             : `No matching Calendar or Reminders entries found on Mac/iPhone (${data.providerLabel || providerLabel})`) +
           unsyncNote;
         pushContextLog('info', summaryLine);
