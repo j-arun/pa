@@ -202,7 +202,7 @@ export default function App() {
   const [isLeftRailOpen, setIsLeftRailOpen] = useState(true);
   const [isContextRailOpen, setIsContextRailOpen] = useState(false);
   const [isProdReportsMenuOpen, setIsProdReportsMenuOpen] = useState(false);
-  const [prodReportsDirDisplay, setProdReportsDirDisplay] = useState('D:/whatsup/reports');
+  const [prodReportsDirDisplay, setProdReportsDirDisplay] = useState('');
   const [isChatBarOpen, setIsChatBarOpen] = useState(false);
   const [switchingMonthKey, setSwitchingMonthKey] = useState<string | null>(null);
   const [monthSwitchError, setMonthSwitchError] = useState<string | null>(null);
@@ -351,7 +351,8 @@ export default function App() {
         }
         if (Array.isArray(data.reports)) {
           const diskReports = data.reports.map((rec) => ({ ...rec, isFinalized: true }));
-          if (isProductionApp && !reportsHydratedRef.current) {
+          const isExplicitFolderReload = dirOverride !== undefined;
+          if ((isProductionApp && !reportsHydratedRef.current) || isExplicitFolderReload) {
             setRatedThreads(
               [...diskReports].sort(
                 (a, b) => Date.parse(b.ratedAt || '') - Date.parse(a.ratedAt || ''),
@@ -534,8 +535,21 @@ export default function App() {
         setProdReportsDirDisplay(data.productionReportsDir);
       }
       if (data.config) {
-        loadedReportsDir = data.config.reportsDir || data.resolvedReportsDir || '';
-        loadedProdReportsDir = data.config.prodReportsDir || '';
+        const isWinHost = data.platform === 'win32';
+        const isWinPath = (p?: string) => {
+          const t = (p || '').trim();
+          return /^[a-zA-Z]:(?:[/\\]|$)/.test(t) || /^\\\\[^\\]/.test(t);
+        };
+        const sanitizeForHost = (p?: string) => {
+          const t = (p || '').trim();
+          if (!t) return '';
+          if (!isWinHost && isWinPath(t)) return '';
+          return t;
+        };
+
+        loadedReportsDir =
+          sanitizeForHost(data.config.reportsDir) || data.resolvedReportsDir || '';
+        loadedProdReportsDir = sanitizeForHost(data.config.prodReportsDir);
         const clientHasCustom = hasCustomPromptTemplates(settingsRef.current.promptBuilder.templates);
         const serverHasCustom = Boolean(data.hasCustomPromptTemplates);
         const shouldAdoptServerPrompts =
@@ -547,8 +561,15 @@ export default function App() {
         setSettings((previous) => {
           const next = {
             ...data.config!,
-            reportsDir: data.config!.reportsDir || data.resolvedReportsDir || previous.reportsDir || '',
-            prodReportsDir: data.config!.prodReportsDir ?? previous.prodReportsDir ?? '',
+            reportsDir:
+              sanitizeForHost(data.config!.reportsDir) ||
+              data.resolvedReportsDir ||
+              sanitizeForHost(previous.reportsDir) ||
+              '',
+            prodReportsDir:
+              sanitizeForHost(data.config!.prodReportsDir) ||
+              sanitizeForHost(previous.prodReportsDir) ||
+              '',
             prodTheme: data.config!.prodTheme ?? previous.prodTheme ?? 'dark',
             promptBuilder: shouldAdoptServerPrompts
               ? data.config!.promptBuilder
@@ -4094,7 +4115,7 @@ export default function App() {
           settings={settings}
           effectiveReportsDir={prodReportsDirDisplay}
           defaultReportsDir={
-            configFileInfo.defaultProductionReportsDir || 'D:/whatsup/reports'
+            configFileInfo.defaultProductionReportsDir || prodReportsDirDisplay || ''
           }
           onUpdateSettings={(nextSettings, reloadReportsDir) => {
             settingsRef.current = nextSettings;

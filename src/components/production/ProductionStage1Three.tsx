@@ -704,7 +704,7 @@ export function ProductionStage1Three({
         return (
           getMonthNameFromNumber(m.month)?.toLowerCase() === rawMonth ||
           m.shortMonth.toLowerCase() === rawMonth.slice(0, 3) ||
-          String(m.month) === rawMonth
+          Number(rawMonth) === m.month
         );
       });
       if (!matchedMonth) continue;

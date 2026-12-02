@@ -32,7 +32,7 @@ interface FloatingReportItem {
   year: number;
   month: string;
   monthNum: number;
-  provider: 'gemini' | 'fable';
+  provider: 'gemini' | 'fable' | 'other';
   domain: PromptDomain;
   shortLabel: string;
   fullQuestion: string;
@@ -152,7 +152,8 @@ export function ProductionReportsMenu({
       if (!qTurn) continue;
 
       const rawAdapter = aTurn?.adapterId ?? qTurn.adapterId;
-      if (rawAdapter !== 'gemini' && rawAdapter !== 'fable') continue;
+      const provider: 'gemini' | 'fable' | 'other' =
+        rawAdapter === 'gemini' || rawAdapter === 'fable' ? rawAdapter : 'other';
 
       const runIso = aTurn?.timestamp || qTurn.timestamp || rec.ratedAt || new Date().toISOString();
       const parsedDt = new Date(runIso);
@@ -170,8 +171,11 @@ export function ProductionReportsMenu({
 
       const domain = normalizeFloatingDomain(qTurn.promptDomain, rec.relativePath);
       const fullQuestion = (qTurn.content || qTurn.threadName || 'Report').trim();
-      const prefix = fullQuestion.replace(/\s+/g, ' ').slice(0, 6).trim();
-      const shortLabel = fullQuestion.length > 6 ? `${prefix}...` : prefix || 'Report';
+      const normalizedTitle = fullQuestion.replace(/\s+/g, ' ').trim();
+      const shortLabel =
+        normalizedTitle.length > 48
+          ? `${normalizedTitle.slice(0, 45).trim()}...`
+          : normalizedTitle || 'Report';
       const domainLabel = getPromptDomainShortLabel(domain);
 
       out.push({
@@ -179,7 +183,7 @@ export function ProductionReportsMenu({
         year,
         month,
         monthNum,
-        provider: rawAdapter,
+        provider,
         domain,
         shortLabel,
         fullQuestion,
@@ -248,6 +252,9 @@ export function ProductionReportsMenu({
             fable: m.items
               .filter((x) => x.provider === 'fable')
               .sort((a, b) => a.domain.localeCompare(b.domain)),
+            other: m.items
+              .filter((x) => x.provider === 'other')
+              .sort((a, b) => a.domain.localeCompare(b.domain)),
           }));
         return { year, months, total: yearItems.length };
       });
@@ -273,7 +280,7 @@ export function ProductionReportsMenu({
       exit={{ x: -18, opacity: 0, scale: 0.98 }}
       transition={{ type: 'spring', stiffness: 380, damping: 32 }}
       style={menuPos ? { left: menuPos.x, top: menuPos.y } : undefined}
-      className={`pa-glass-card fixed z-30 flex flex-col w-[204px] sm:w-[216px] max-w-[calc(100vw-1rem)] max-h-[min(52vh,calc(100vh-8.25rem))] rounded-2xl overflow-hidden transition-colors ${
+      className={`pa-glass-card fixed z-30 flex flex-col w-[240px] sm:w-[264px] max-w-[calc(100vw-1rem)] max-h-[min(56vh,calc(100vh-8.25rem))] rounded-2xl overflow-hidden transition-colors ${
         menuPos ? '' : 'top-[4.25rem] left-3 sm:left-4'
       }`}
     >
@@ -456,12 +463,13 @@ export function ProductionReportsMenu({
 
                           {isMonthOpen && (
                             <div className="pl-2.5 space-y-0.5">
-                              {(
-                                [
-                                  { id: 'gemini', label: 'Gemini', rows: mg.gemini },
-                                  { id: 'fable', label: 'Fable', rows: mg.fable },
-                                ] as const
-                              ).map((prov) => {
+                              {[
+                                { id: 'gemini' as const, label: 'Gemini', rows: mg.gemini },
+                                { id: 'fable' as const, label: 'Fable', rows: mg.fable },
+                                ...(mg.other.length > 0
+                                  ? [{ id: 'other' as const, label: 'Other', rows: mg.other }]
+                                  : []),
+                              ].map((prov) => {
                                 const provKey = `p:${yg.year}-${mg.month}-${prov.id}`;
                                 const isProvOpen = !collapsedNodes.has(provKey);
                                 return (
@@ -491,7 +499,11 @@ export function ProductionReportsMenu({
                                         )}
                                         <span
                                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                            prov.id === 'gemini' ? 'bg-sky-500' : 'bg-amber-500'
+                                            prov.id === 'gemini'
+                                              ? 'bg-sky-500'
+                                              : prov.id === 'fable'
+                                                ? 'bg-amber-500'
+                                                : 'bg-emerald-500'
                                           }`}
                                         />
                                         <span className="truncate">{prov.label}</span>
@@ -501,7 +513,9 @@ export function ProductionReportsMenu({
                                           isDarkTheme ? 'text-slate-400' : 'text-slate-500'
                                         }`}
                                       >
-                                        {prov.rows.length}/6
+                                        {prov.id === 'other'
+                                          ? prov.rows.length
+                                          : `${prov.rows.length}/6`}
                                       </span>
                                     </button>
 

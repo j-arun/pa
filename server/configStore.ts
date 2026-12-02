@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import type { PromptDomain, WorkbenchSettings } from '../src/types/workbench.ts';
 import {
   DEFAULT_PROMPT_BUILDER_SETTINGS,
@@ -103,6 +104,88 @@ function normalizeServerFont(raw?: string): WorkbenchSettings['fontFamily'] {
 
 const initialProfile = detectWindowsAccountProfile();
 
+const CONFIG_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const WORKBENCH_PROJECT_ROOT = path.resolve(CONFIG_MODULE_DIR, '..');
+let migratedMacLegacyProdReports = false;
+
+export function isWindowsDriveOrUncPath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  return /^[a-zA-Z]:(?:[/\\]|$)/.test(trimmed) || /^\\\\[^\\]/.test(trimmed);
+}
+
+function hasAnyReportContent(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) return false;
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === '.DS_Store') continue;
+      if (entry.name === '.workbench-records' && entry.isDirectory()) {
+        const metaEntries = fs.readdirSync(path.join(dirPath, entry.name));
+        if (metaEntries.some((name) => name.toLowerCase().endsWith('.json'))) {
+          return true;
+        }
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (hasAnyReportContent(path.join(dirPath, entry.name))) {
+          return true;
+        }
+      } else if (/\.html?$/i.test(entry.name)) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function copyMissingTreeNonDestructive(srcDir: string, destDir: string) {
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === '.DS_Store') continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      if (!fs.existsSync(destPath)) {
+        fs.mkdirSync(destPath, { recursive: true });
+      }
+      copyMissingTreeNonDestructive(srcPath, destPath);
+    } else if (entry.isFile() && !fs.existsSync(destPath)) {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+function maybeMigrateMacLegacyProdReports(targetDir: string) {
+  if (migratedMacLegacyProdReports || process.platform !== 'darwin') return;
+  migratedMacLegacyProdReports = true;
+  const legacyCandidates = Array.from(
+    new Set([
+      path.join(resolveConfigDir(), 'whatsup', 'reports'),
+      path.join(WORKBENCH_PROJECT_ROOT, '.workbench-local', 'whatsup', 'reports'),
+      path.join(process.cwd(), '.workbench-local', 'whatsup', 'reports'),
+    ]),
+  ).filter((candidate) => path.resolve(candidate) !== path.resolve(targetDir));
+
+  for (const legacyDir of legacyCandidates) {
+    if (hasAnyReportContent(legacyDir)) {
+      try {
+        fs.mkdirSync(targetDir, { recursive: true });
+        copyMissingTreeNonDestructive(legacyDir, targetDir);
+      } catch {
+        // Keep reading targetDir safely if copy fails
+      }
+    }
+  }
+}
+
 export function resolveConfigDir(): string {
   if (process.env.WORKBENCH_DATA_DIR?.trim()) {
     return path.resolve(process.env.WORKBENCH_DATA_DIR.trim());
@@ -112,7 +195,16 @@ export function resolveConfigDir(): string {
       process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     return path.join(localAppData, 'FluentAssistantWorkbench');
   }
-  return path.join(process.cwd(), '.workbench-local');
+  const projectLocalDir = path.join(WORKBENCH_PROJECT_ROOT, '.workbench-local');
+  const cwdLocalDir = path.join(process.cwd(), '.workbench-local');
+  if (
+    path.resolve(cwdLocalDir) !== path.resolve(projectLocalDir) &&
+    !fs.existsSync(projectLocalDir) &&
+    fs.existsSync(path.join(cwdLocalDir, 'workbench.config.json'))
+  ) {
+    return cwdLocalDir;
+  }
+  return projectLocalDir;
 }
 
 export function resolveDefaultReportsDir(): string {
@@ -122,19 +214,31 @@ export function resolveDefaultReportsDir(): string {
 export function resolveProductionReportsDir(customDir?: string): string {
   const trimmed = (customDir || '').trim();
   if (trimmed) {
-    if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-      return path.resolve(path.join(os.homedir(), trimmed.slice(2)));
+    if (process.platform !== 'win32' && isWindowsDriveOrUncPath(trimmed)) {
+      // Ignore Windows drive/UNC paths (e.g., D:/whatsup/reports) synced from another machine
+    } else {
+      if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+        return path.resolve(path.join(os.homedir(), trimmed.slice(2)));
+      }
+      if (process.platform === 'win32') {
+        return path.win32.resolve(trimmed);
+      }
+      return path.resolve(trimmed);
     }
-    if (process.platform === 'win32') {
-      return path.win32.resolve(trimmed);
-    }
-    return path.resolve(trimmed);
   }
-  if (process.env.WORKBENCH_PROD_REPORTS_DIR?.trim()) {
-    return path.resolve(process.env.WORKBENCH_PROD_REPORTS_DIR.trim());
+  const envProdDir = process.env.WORKBENCH_PROD_REPORTS_DIR?.trim();
+  if (envProdDir && (process.platform === 'win32' || !isWindowsDriveOrUncPath(envProdDir))) {
+    return process.platform === 'win32'
+      ? path.win32.resolve(envProdDir)
+      : path.resolve(envProdDir);
   }
   if (process.platform === 'win32') {
     return path.win32.resolve('D:/whatsup/reports');
+  }
+  if (process.platform === 'darwin') {
+    const macVisibleDir = path.join(os.homedir(), 'whatsup', 'reports');
+    maybeMigrateMacLegacyProdReports(macVisibleDir);
+    return macVisibleDir;
   }
   return path.join(resolveConfigDir(), 'whatsup', 'reports');
 }
@@ -149,6 +253,9 @@ export function formatProductionReportsDirDisplay(resolvedDir: string): string {
 export function resolveReportsDir(customDir?: string): string {
   const trimmed = (customDir || '').trim();
   if (!trimmed) {
+    return resolveDefaultReportsDir();
+  }
+  if (process.platform !== 'win32' && isWindowsDriveOrUncPath(trimmed)) {
     return resolveDefaultReportsDir();
   }
   if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
@@ -270,11 +377,15 @@ export function mergeConfigWithDefaults(
     prodTheme: parsed.prodTheme === 'light' ? 'light' : 'dark',
     fontFamily,
     reportsDir:
-      typeof parsed.reportsDir === 'string' && parsed.reportsDir.trim()
+      typeof parsed.reportsDir === 'string' &&
+      parsed.reportsDir.trim() &&
+      (process.platform === 'win32' || !isWindowsDriveOrUncPath(parsed.reportsDir))
         ? parsed.reportsDir.trim()
         : resolveDefaultReportsDir(),
     prodReportsDir:
-      typeof parsed.prodReportsDir === 'string' && parsed.prodReportsDir.trim()
+      typeof parsed.prodReportsDir === 'string' &&
+      parsed.prodReportsDir.trim() &&
+      (process.platform === 'win32' || !isWindowsDriveOrUncPath(parsed.prodReportsDir))
         ? parsed.prodReportsDir.trim()
         : '',
     profile: {

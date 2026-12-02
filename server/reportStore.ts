@@ -46,6 +46,14 @@ const ADAPTER_FOLDER_NAMES: Record<AnyAdapterId, string> = {
   chatgpt: 'ChatGPT',
 };
 
+function crossPlatformBasename(rawPath: string): string {
+  return path.posix.basename(rawPath.trim().replace(/\\/g, '/'));
+}
+
+function normalizeRelPosix(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, '/');
+}
+
 function sanitizeId(rawId: string): string {
   const cleaned = rawId.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
   return cleaned || `report-${Date.now()}`;
@@ -323,20 +331,102 @@ function parseFolderMetadataFromRelativePath(relPosixPath: string): {
   return result;
 }
 
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function extractTitleFromHtml(html: string, fallbackName: string): string {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   if (titleMatch && titleMatch[1]) {
-    const decoded = titleMatch[1]
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/\s+/g, ' ')
-      .trim();
+    const decoded = decodeHtmlEntities(titleMatch[1]);
     if (decoded) return decoded;
   }
   return fallbackName.replace(/\.html?$/i, '').replace(/[-_]+/g, ' ').trim() || 'HTML Report';
+}
+
+function extractWorkbenchMetadataFromHtml(html: string): {
+  promptDomain?: PromptDomain;
+  threadMonth?: string;
+  threadYear?: number;
+  adapterId?: AnyAdapterId;
+  scope?: ConversationScope;
+  questionText?: string;
+} {
+  const result: {
+    promptDomain?: PromptDomain;
+    threadMonth?: string;
+    threadYear?: number;
+    adapterId?: AnyAdapterId;
+    scope?: ConversationScope;
+    questionText?: string;
+  } = {};
+
+  const metaMatch = html.match(/<div[^>]*class=["'][^"']*\bmeta\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+  if (metaMatch && metaMatch[1]) {
+    const metaText = decodeHtmlEntities(metaMatch[1].replace(/<[^>]+>/g, ' '));
+    const domainMatch = metaText.match(/\bDomain:\s*([A-Za-z &]+)/i);
+    if (domainMatch && domainMatch[1]) {
+      const d = domainMatch[1].trim().toLowerCase();
+      if (d.includes('career') || d.includes('astrology')) result.promptDomain = 'astrology';
+      else if (d.includes('family')) result.promptDomain = 'family';
+      else if (d.includes('finance')) result.promptDomain = 'finance';
+      else if (d.includes('love') || d.includes('relationship') || d.includes('general')) result.promptDomain = 'general';
+      else if (d.includes('health')) result.promptDomain = 'health';
+      else if (d.includes('litigation') || d.includes('legal')) result.promptDomain = 'litigation';
+    }
+    const periodMatch = metaText.match(
+      /\bPeriod:\s*(?:\d{2,4}\s+[A-Za-z]+\s*\(\s*([A-Za-z]+)\s+(\d{4})\s*\)|([A-Za-z]+)\s+(\d{4})|(\d{2,4})\s+([A-Za-z]+))/i,
+    );
+    if (periodMatch) {
+      if (periodMatch[1] && periodMatch[2]) {
+        result.threadMonth = normalizeMonthName(periodMatch[1]);
+        result.threadYear = normalizeYearNumber(Number(periodMatch[2]));
+      } else if (periodMatch[3] && periodMatch[4]) {
+        result.threadMonth = normalizeMonthName(periodMatch[3]);
+        result.threadYear = normalizeYearNumber(Number(periodMatch[4]));
+      } else if (periodMatch[5] && periodMatch[6]) {
+        const yRaw = Number(periodMatch[5]);
+        result.threadYear = normalizeYearNumber(yRaw < 100 ? 2000 + yRaw : yRaw);
+        result.threadMonth = normalizeMonthName(periodMatch[6]);
+      }
+    }
+  }
+
+  const provMatch = html.match(/<div[^>]*class=["'][^"']*\bprovider-line\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+  if (provMatch && provMatch[1]) {
+    const provText = decodeHtmlEntities(provMatch[1].replace(/<[^>]+>/g, ' ')).toLowerCase();
+    if (provText.includes('private') || provText.includes('ollama')) {
+      result.adapterId = 'ollama';
+      result.scope = 'private';
+    } else if (provText.includes('fable')) {
+      result.adapterId = 'fable';
+      result.scope = 'public';
+    } else if (provText.includes('claude') || provText.includes('sonnet')) {
+      result.adapterId = 'claude';
+      result.scope = 'public';
+    } else if (provText.includes('chatgpt')) {
+      result.adapterId = 'chatgpt';
+      result.scope = 'public';
+    } else if (provText.includes('gemini')) {
+      result.adapterId = 'gemini';
+      result.scope = 'public';
+    }
+  }
+
+  const qMatch = html.match(/<p[^>]*class=["'][^"']*\bquestion-text\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i);
+  if (qMatch && qMatch[1]) {
+    const qText = decodeHtmlEntities(qMatch[1].replace(/<[^>]+>/g, ' '));
+    if (qText) result.questionText = qText;
+  }
+
+  return result;
 }
 
 function getPreferredHtmlFileName(
@@ -463,8 +553,8 @@ export function listStoredReports(
 
       const segments = getStructuredFolderSegments(parsed, layout);
       const baseFileName =
-        (typeof parsed.htmlFileName === 'string' && path.basename(parsed.htmlFileName)) ||
-        (typeof parsed.fileName === 'string' && path.basename(parsed.fileName)) ||
+        (typeof parsed.htmlFileName === 'string' && crossPlatformBasename(parsed.htmlFileName)) ||
+        (typeof parsed.fileName === 'string' && crossPlatformBasename(parsed.fileName)) ||
         getPreferredHtmlFileName(parsed, layout);
 
       const structuredFolder = path.join(root, ...segments.folderSegments);
@@ -474,7 +564,7 @@ export function listStoredReports(
       // Check prior locations (relativePath or flat root fileName) and migrate on disk if needed
       const priorRelPath =
         typeof parsed.relativePath === 'string' && parsed.relativePath.trim()
-          ? parsed.relativePath.trim()
+          ? normalizeRelPosix(parsed.relativePath)
           : '';
       const priorResolved = priorRelPath
         ? safeResolveUnderRoot(root, priorRelPath)
@@ -574,20 +664,30 @@ export function listStoredReports(
       const fileName = path.basename(fullPath);
       const title = extractTitleFromHtml(htmlContent, fileName);
       const inferred = parseFolderMetadataFromRelativePath(relPosix);
+      const htmlMeta = extractWorkbenchMetadataFromHtml(htmlContent);
       const recordId = `file:${relPosix}`;
 
-      const fallbackMonth = normalizeMonthName(inferred.threadMonth, isoTime);
-      const fallbackYear = normalizeYearNumber(inferred.threadYear, isoTime);
-      const fallbackDomain = inferred.promptDomain ?? 'astrology';
-      const fallbackAdapter: AnyAdapterId = inferred.adapterId ?? 'gemini';
+      const fallbackMonth = normalizeMonthName(
+        inferred.threadMonth ?? htmlMeta.threadMonth,
+        isoTime,
+      );
+      const fallbackYear = normalizeYearNumber(
+        inferred.threadYear ?? htmlMeta.threadYear,
+        isoTime,
+      );
+      const fallbackDomain = htmlMeta.promptDomain ?? inferred.promptDomain ?? 'astrology';
+      const fallbackAdapter: AnyAdapterId = inferred.adapterId ?? htmlMeta.adapterId ?? 'gemini';
       const fallbackScope: ConversationScope =
-        inferred.scope ?? (fallbackAdapter === 'ollama' ? 'private' : 'public');
+        inferred.scope ??
+        htmlMeta.scope ??
+        (fallbackAdapter === 'ollama' ? 'private' : 'public');
+      const resolvedQuestion = htmlMeta.questionText || title;
 
       const sidecarFeedback = readExternalFeedbackSidecar(metaDir, relPosix);
       const syntheticUserTurn: ConversationTurn = {
         id: `${recordId}:user`,
         role: 'user',
-        content: title,
+        content: resolvedQuestion,
         timestamp: isoTime,
         scope: fallbackScope,
         adapterId: fallbackAdapter,
@@ -655,7 +755,7 @@ export function saveStoredReport(
   // Inspect existing metadata to find any previous HTML path so we can clean/move cleanly
   let prevHtmlPath: string | null = null;
   let existingItemFeedback: ReportFeedbackStore | undefined;
-  let fileName = record.fileName ? path.basename(record.fileName) : '';
+  let fileName = record.fileName ? crossPlatformBasename(record.fileName) : '';
   if (fs.existsSync(metaPath)) {
     try {
       const existing = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as {
@@ -666,13 +766,13 @@ export function saveStoredReport(
       };
       existingItemFeedback = normalizeReportFeedbackStore(existing.itemFeedback);
       if (existing.relativePath) {
-        prevHtmlPath = safeResolveUnderRoot(root, existing.relativePath);
+        prevHtmlPath = safeResolveUnderRoot(root, normalizeRelPosix(existing.relativePath));
       } else if (existing.htmlFileName || existing.fileName) {
-        prevHtmlPath = path.join(root, path.basename(existing.htmlFileName || existing.fileName || ''));
+        prevHtmlPath = path.join(root, crossPlatformBasename(existing.htmlFileName || existing.fileName || ''));
       }
       if (!fileName) {
         const prevName = existing.htmlFileName || existing.fileName;
-        if (prevName) fileName = path.basename(prevName);
+        if (prevName) fileName = crossPlatformBasename(prevName);
       }
     } catch {
       // Ignore parse error
@@ -776,13 +876,13 @@ export function readStoredReportHtml(
       htmlFileName?: string;
       relativePath?: string;
     };
-    const fileName = path.basename(
+    const fileName = crossPlatformBasename(
       parsed.htmlFileName || parsed.fileName || getPreferredHtmlFileName(parsed),
     );
 
     const candidates: string[] = [];
     if (parsed.relativePath) {
-      const resolvedRel = safeResolveUnderRoot(root, parsed.relativePath);
+      const resolvedRel = safeResolveUnderRoot(root, normalizeRelPosix(parsed.relativePath));
       if (resolvedRel) candidates.push(resolvedRel);
     }
     const seg = getStructuredFolderSegments(parsed);
@@ -843,7 +943,7 @@ export function deleteStoredReport(
         relativePath?: string;
       };
       if (parsed.relativePath) {
-        const relFull = safeResolveUnderRoot(root, parsed.relativePath);
+        const relFull = safeResolveUnderRoot(root, normalizeRelPosix(parsed.relativePath));
         if (relFull && fs.existsSync(relFull)) {
           fs.unlinkSync(relFull);
           pruneEmptyParentDirs(path.dirname(relFull), root);
@@ -851,7 +951,7 @@ export function deleteStoredReport(
       }
       const fileName = parsed.htmlFileName || parsed.fileName;
       if (fileName) {
-        const flatPath = path.join(root, path.basename(fileName));
+        const flatPath = path.join(root, crossPlatformBasename(fileName));
         if (fs.existsSync(flatPath)) {
           fs.unlinkSync(flatPath);
         }
