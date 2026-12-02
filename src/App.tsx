@@ -79,7 +79,7 @@ import {
   hasCustomPromptTemplates,
 } from './utils/promptTemplates';
 import {
-  EVENT_EXTRACTION_SYSTEM_DIRECTIVE,
+  buildEventExtractionSystemDirective,
   buildThreadHtmlDocument,
   extractCarefulDatesFromHtml,
   extractReadOutSections,
@@ -1718,7 +1718,7 @@ export default function App() {
       targetScope === 'private'
         ? settings.privateLlm.systemInstruction.trim()
         : settings.publicLlm.adapters[fallbackAdapter].systemInstruction.trim(),
-      EVENT_EXTRACTION_SYSTEM_DIRECTIVE,
+      buildEventExtractionSystemDirective(rootUser.promptDomain),
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -2256,7 +2256,7 @@ export default function App() {
           );
     const targetSystemInstruction = [
       baseSystemInstruction,
-      EVENT_EXTRACTION_SYSTEM_DIRECTIVE,
+      buildEventExtractionSystemDirective(effectiveDomain),
     ]
       .filter(Boolean)
       .join('\n\n');

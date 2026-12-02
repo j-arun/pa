@@ -24,9 +24,18 @@ export const EVENT_EXTRACTION_SYSTEM_DIRECTIVE = [
   '4. STRICTLY NO ASTROLOGICAL INFORMATION IN EVENTS OR CARDS: Do NOT include any astrological terms, planet names (Sun, Moon, Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto, Rahu, Ketu), zodiac signs, houses, transits, aspects, conjunctions, retrogrades, dashas, nakshatras, birth charts, horoscopes, or ascendants in event titles, timing, probability ratings, or "How it will happen" descriptions. Describe every event purely in clear, everyday human and practical terms.',
   '5. At the very end of your response, append a <pa_events>...</pa_events> JSON array containing EVERY event listed in Section 3. Do NOT include Overview, Introduction, or Summary cards in <pa_events>.',
   '6. Schema for each <pa_events> item: {"title":"Turning Point and Communication Breakthrough","when":"Exact date or range","probability":"High · 82%","how":"Full practical everyday explanation of how it will happen, with zero astrological details.","category":"Relationship|Love|Career|Family|Finance|Health|Litigation|General","icon":"heart|shield|briefcase|layers|coins|scales|calendar|compass|sparkles"}. NEVER prefix title with "Event 1:", "Event 2:", or numbers.',
-  '7. Immediately after </pa_events>, also append a <pa_caution_dates>...</pa_caution_dates> JSON array listing specific dates (and time windows when specified) to be careful about across domains.',
-  '8. Schema for each <pa_caution_dates> item: {"domain":"Relationship|Health|Career|Family|Finance|Litigation|General","date":"Specific date or range, including time window if available","note":"Only what to avoid or watch out for (the practical guidance after Avoid), with ZERO astrological terms or planetary context.","severity":"high|caution|watch"}.',
+  '7. Immediately after </pa_events>, also append a <pa_caution_dates>...</pa_caution_dates> JSON array listing specific dates (and time windows when specified) to be careful about strictly for the requested domain (do NOT mix in unrelated domains).',
+  '8. Schema for each <pa_caution_dates> item: {"domain":"<RequestedDomain>","date":"Specific date or range, including time window if available","note":"Only what to avoid or watch out for (the practical guidance after Avoid), with ZERO astrological terms or planetary context.","severity":"high|caution|watch"}.',
 ].join('\n');
+
+export function buildEventExtractionSystemDirective(domain?: PromptDomain): string {
+  if (!domain) return EVENT_EXTRACTION_SYSTEM_DIRECTIVE;
+  const domainLabel = getPromptDomainShortLabel(domain);
+  return [
+    EVENT_EXTRACTION_SYSTEM_DIRECTIVE,
+    `9. SINGLE-DOMAIN ISOLATION (${domainLabel}): Focus STRICTLY on "${domainLabel}" only. Set every <pa_events> "category" and every <pa_caution_dates> "domain" strictly to "${domainLabel}". Do NOT include Finance, Health, Career, Family, Relationship, or Litigation items unless the requested domain is "${domainLabel}".`,
+  ].join('\n');
+}
 
 const VALID_ICONS: readonly EventCardIconType[] = [
   'layers',
@@ -1024,14 +1033,28 @@ function extractFallbackEvents(
   return cards.slice(0, 24);
 }
 
+function resolveStrictDomainLabel(
+  rawLabel: string | undefined,
+  fallbackDomain?: PromptDomain,
+): string {
+  if (fallbackDomain) {
+    return getPromptDomainShortLabel(fallbackDomain);
+  }
+  const trimmed = typeof rawLabel === 'string' ? rawLabel.trim() : '';
+  return trimmed || 'General';
+}
+
 function inferDomainFromLine(line: string, fallbackDomain?: PromptDomain): string {
+  if (fallbackDomain) {
+    return getPromptDomainShortLabel(fallbackDomain);
+  }
   const lower = line.toLowerCase();
   if (/(relationship|love|partner|marriage|romance|bond)/.test(lower)) return 'Relationship';
   if (/(health|wellness|sleep|stress|medical|fatigue|energy)/.test(lower)) return 'Health';
   if (/(career|work|job|boss|office|project|promotion|business)/.test(lower)) return 'Career';
   if (/(family|home|parent|child|relative|household)/.test(lower)) return 'Family';
   if (/(finance|money|spend|invest|budget|debt|expense)/.test(lower)) return 'Finance';
-  return getPromptDomainShortLabel(fallbackDomain);
+  return 'General';
 }
 
 function isCautionSectionHeading(heading: string): boolean {
@@ -1556,7 +1579,9 @@ export function parseResponseEventsAndReport(
               `${sectionHeading} ${rawCat} ${title} ${rawHow}`,
               fallbackDomain,
             );
-            const category = rawCat || inferredDomain.category;
+            const category = fallbackDomain
+              ? inferredDomain.category
+              : rawCat || inferredDomain.category;
             return {
               id: `evt-${idx + 1}`,
               title,
@@ -1627,13 +1652,38 @@ export function parseResponseEventsAndReport(
         .trim();
       const parsed: unknown = JSON.parse(jsonCandidate);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        parsedCarefulDates = parsed
-          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        const rawObjects = parsed.filter(
+          (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
+        );
+        const targetDomainLabel = fallbackDomain
+          ? getPromptDomainShortLabel(fallbackDomain).toLowerCase()
+          : '';
+        const matchesTargetDomain = (rawDom: unknown): boolean => {
+          if (typeof rawDom !== 'string' || !rawDom.trim()) return false;
+          const norm = rawDom.trim().toLowerCase();
+          if (norm === targetDomainLabel) return true;
+          if (targetDomainLabel === 'love' && norm === 'relationship') return true;
+          return false;
+        };
+        const hasTargetDomainItem =
+          Boolean(targetDomainLabel) &&
+          rawObjects.some((item) => matchesTargetDomain(item.domain));
+        const scopedObjects = hasTargetDomainItem
+          ? rawObjects.filter(
+              (item) =>
+                matchesTargetDomain(item.domain) ||
+                typeof item.domain !== 'string' ||
+                !item.domain.trim(),
+            )
+          : rawObjects;
+
+        parsedCarefulDates = scopedObjects
           .map((item, idx) => {
-            const domain =
+            const rawItemDomain =
               typeof item.domain === 'string' && item.domain.trim()
                 ? item.domain.trim()
-                : getPromptDomainShortLabel(fallbackDomain);
+                : undefined;
+            const domain = resolveStrictDomainLabel(rawItemDomain, fallbackDomain);
             const rawDate =
               typeof item.date === 'string' && item.date.trim()
                 ? item.date.trim()

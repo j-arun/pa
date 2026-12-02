@@ -61,6 +61,7 @@ export interface WatchOutSyncPayloadItem {
   summary: string;
   legacySummary?: string;
   description: string;
+  rawNote?: string;
   startIso: string;
   endIso: string;
   allDay: boolean;
@@ -591,8 +592,11 @@ export function buildSyncItemsFromReport(
     fallback?.title?.trim() || qTurn?.threadName?.trim() || 'Assistant Report';
   const threadMonth = fallback?.threadMonth || qTurn?.threadMonth;
   const threadYear = fallback?.threadYear ?? qTurn?.threadYear;
-  const domainCode = fallback?.promptDomain ?? qTurn?.promptDomain ?? 'astrology';
-  const defaultDomainLabel = DOMAIN_DISPLAY_LABELS[domainCode] || 'General';
+  const domainCode = normalizeReportDomainForSync(
+    fallback?.promptDomain ?? qTurn?.promptDomain,
+    record?.relativePath,
+  );
+  const defaultDomainLabel = DOMAIN_DISPLAY_LABELS[domainCode] || 'Career';
   const providerLabel =
     fallback?.providerLabel?.trim() ||
     getProviderDisplayName(
@@ -665,7 +669,7 @@ export function buildSyncItemsFromReport(
   const watchOutEvents: WatchOutSyncPayloadItem[] = carefulDates.map((item, idx) => {
     const severity = item.severity || 'caution';
     const sevLabel = getSeverityLabel(severity);
-    const itemDomain = (item.domain || defaultDomainLabel).trim();
+    const itemDomain = defaultDomainLabel;
     const rawDateLabel = (item.date || 'Upcoming window').trim();
     const { startDate, endDate, allDay } = parseEventWindow(
       rawDateLabel,
@@ -676,16 +680,27 @@ export function buildSyncItemsFromReport(
       'pa-watchout',
       `${reportId}|${idx}|${itemDomain}|${rawDateLabel}|${item.note}`,
     );
-    const description = (item.note || 'Exercise extra care during this window.').trim();
-    const actionHeadline = buildWatchOutHeadline(description);
+    const rawNote = (item.note || 'Exercise extra care during this window.').trim();
+    const actionHeadline = buildWatchOutHeadline(rawNote);
     const summary = `[${sevLabel}] ${itemDomain} — ${actionHeadline}`;
     const legacySummary = `[${sevLabel}] ${itemDomain} (${providerLabel}) — WatchOut`;
+    const description = [
+      `Headline: ${actionHeadline}`,
+      `Domain: ${itemDomain}`,
+      `WatchOut Window: ${rawDateLabel}`,
+      `Provider: ${providerAttribution}`,
+      '',
+      rawNote,
+      '',
+      `[PA-UID:${uid}]`,
+    ].join('\n');
 
     return {
       uid,
       summary,
       legacySummary,
       description,
+      rawNote,
       startIso: startDate.toISOString(),
       endIso: endDate.toISOString(),
       allDay,
@@ -696,17 +711,21 @@ export function buildSyncItemsFromReport(
     };
   });
 
+  const fallbackWindowText =
+    threadMonth && threadYear ? `${threadMonth} ${threadYear}` : '';
+
   const reminderCards: ReminderCardSyncPayloadItem[] = eventCards.map((card, idx) => {
     const whenLabel = (card.when || card.dateRange || card.timeframe || '').trim();
     const probabilityLabel = (card.probability || card.likelihood || '').trim();
-    const category = (card.category || defaultDomainLabel).trim();
+    const category = defaultDomainLabel;
     const howText = (card.how || card.summary || '').trim();
     const uid = buildDeterministicUid(
       'pa-card',
       `${reportId}|${idx}|${card.title}|${whenLabel}|${category}`,
     );
-    const parsedWindow = whenLabel
-      ? parseEventWindow(whenLabel, threadMonth, threadYear)
+    const effectiveWhen = whenLabel || fallbackWindowText;
+    const parsedWindow = effectiveWhen
+      ? parseEventWindow(effectiveWhen, threadMonth, threadYear)
       : null;
 
     let dueIso: string | null = null;
@@ -729,8 +748,10 @@ export function buildSyncItemsFromReport(
       '',
       howText ? 'How it will happen:' : '',
       howText,
+      '',
+      `[PA-UID:${uid}]`,
     ]
-      .filter((line, i, arr) => !(line === '' && arr[i - 1] === ''))
+      .filter((line, i, arr) => !(line === '' && (arr[i - 1] === '' || i === 0)))
       .join('\n')
       .trim();
 
@@ -1330,15 +1351,19 @@ export function buildConsensusSyncItems(params: {
     );
 
     const summary = `[HIGH PRIORITY] ${domainLabel} — ${preferredHeadline}`;
+    const gNote = (g.rawNote || g.description || '').trim();
+    const fNote = (f.rawNote || f.description || '').trim();
     const description = [
       'Priority: High (Gemini + Fable Agreement)',
       `Domain: ${domainLabel}`,
       `WatchOut Window: ${pair.agreedWindowLabel}`,
       'Provider: Gemini + Fable',
       '',
-      `Gemini (${g.rawDateLabel}): ${g.description}`,
+      `Gemini (${g.rawDateLabel}): ${gNote}`,
       '',
-      `Fable (${f.rawDateLabel}): ${f.description}`,
+      `Fable (${f.rawDateLabel}): ${fNote}`,
+      '',
+      `[PA-UID:${uid}]`,
     ].join('\n');
 
     consensusWatchOutEvents.push({
@@ -1487,7 +1512,9 @@ export function buildConsensusSyncItems(params: {
       '',
       `Fable (${f.whenLabel || pair.agreedWindowLabel}${f.probabilityLabel ? ` · ${f.probabilityLabel}` : ''}):`,
       f.rawHowText || fTitle,
-    ].filter((line, i, arr) => !(line === '' && arr[i - 1] === ''));
+      '',
+      `[PA-UID:${uid}]`,
+    ].filter((line, i, arr) => !(line === '' && (arr[i - 1] === '' || i === 0)));
 
     consensusReminderCards.push({
       uid,
@@ -1607,363 +1634,724 @@ function sameCalendarDay(a, b) {
   );
 }
 
-function ensureEventKitCollectionColor(entityType, desiredName, rgbFloat, autoCreate) {
-  var result = { ensured: false, created: false, colored: false, calendarId: '' };
-  if (!desiredName) return result;
+function isObjCNil(obj) {
+  if (!obj) return true;
   try {
-    if (typeof $.EKEventStore === 'undefined') return result;
-    var status = $.EKEventStore.authorizationStatusForEntityType(entityType);
-    if (status !== 3 && !(entityType === 0 && status === 4)) {
-      return result;
+    if (typeof obj.isNil === 'function' && obj.isNil()) return true;
+  } catch (e) {}
+  return false;
+}
+
+function unwrapStr(val) {
+  if (isObjCNil(val)) return '';
+  try {
+    return String(ObjC.unwrap(val) || '');
+  } catch (e) {
+    return '';
+  }
+}
+
+function isProviderCollectionName(name) {
+  var n = normText(name);
+  return n === 'gemini' || n === 'fable' || n === 'consensus';
+}
+
+function isoToNSDate(isoStr) {
+  if (!isoStr) return null;
+  var ms = new Date(isoStr).getTime();
+  if (!Number.isFinite(ms)) return null;
+  return $.NSDate.dateWithTimeIntervalSince1970(ms / 1000);
+}
+
+function nsDateToJsDate(nsDt) {
+  if (isObjCNil(nsDt)) return null;
+  try {
+    var sec = Number(nsDt.timeIntervalSince1970);
+    return Number.isFinite(sec) ? new Date(sec * 1000) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function jsDateToNSDateComponents(dt) {
+  var dc = $.NSDateComponents.alloc.init;
+  dc.calendar = $.NSCalendar.currentCalendar;
+  dc.timeZone = $.NSTimeZone.localTimeZone;
+  dc.year = dt.getFullYear();
+  dc.month = dt.getMonth() + 1;
+  dc.day = dt.getDate();
+  dc.hour = dt.getHours();
+  dc.minute = dt.getMinutes();
+  dc.second = 0;
+  return dc;
+}
+
+function createEventKitState() {
+  var state = {
+    available: false,
+    eventsAuth: -1,
+    remindersAuth: -1,
+    eventsAuthorized: false,
+    remindersAuthorized: false,
+    store: null
+  };
+  try {
+    if (typeof $.EKEventStore === 'undefined') return state;
+    state.available = true;
+    state.eventsAuth = Number($.EKEventStore.authorizationStatusForEntityType(0));
+    state.remindersAuth = Number($.EKEventStore.authorizationStatusForEntityType(1));
+    state.eventsAuthorized = state.eventsAuth === 3;
+    state.remindersAuthorized = state.remindersAuth === 3;
+    if (state.eventsAuthorized || state.remindersAuthorized) {
+      state.store = $.EKEventStore.alloc.init;
     }
-    var store = $.EKEventStore.alloc.init;
+  } catch (e) {}
+  return state;
+}
+
+function pickBestEKSource(store, entityType) {
+  var sources = store.sources;
+  var caldavFallback = null;
+  var defaultFallback = null;
+  var localFallback = null;
+
+  for (var s = 0; s < sources.count; s++) {
+    var src = sources.objectAtIndex(s);
+    var srcType = Number(src.sourceType);
+    var srcTitle = unwrapStr(src.title).trim().toLowerCase();
+    if (srcType === 2 && srcTitle === 'icloud') {
+      return src;
+    }
+    if (srcType === 2 && !caldavFallback) {
+      caldavFallback = src;
+    }
+    if (srcType === 0 && !localFallback) {
+      localFallback = src;
+    }
+  }
+  if (caldavFallback) return caldavFallback;
+  try {
+    var defCal = entityType === 0
+      ? store.defaultCalendarForNewEvents
+      : store.defaultCalendarForNewReminders();
+    if (!isObjCNil(defCal) && !isObjCNil(defCal.source)) {
+      defaultFallback = defCal.source;
+    }
+  } catch (e) {}
+  return defaultFallback || localFallback;
+}
+
+function ensureEventKitCollection(store, entityType, desiredName, rgbFloat, autoCreate) {
+  var result = {
+    calendar: null,
+    created: false,
+    colored: false,
+    isICloud: false,
+    calendarId: '',
+    error: ''
+  };
+  if (isObjCNil(store) || !desiredName) return result;
+  try {
     var existingList = store.calendarsForEntityType(entityType);
     var desiredLower = desiredName.trim().toLowerCase();
     var target = null;
+    var localCandidate = null;
+
     for (var i = 0; i < existingList.count; i++) {
       var cal = existingList.objectAtIndex(i);
-      var title = '';
-      try { title = ObjC.unwrap(cal.title) || ''; } catch (e) { title = ''; }
-      if (title.trim().toLowerCase() === desiredLower && cal.allowsContentModifications) {
+      if (!cal.allowsContentModifications) continue;
+      var title = unwrapStr(cal.title).trim().toLowerCase();
+      if (title !== desiredLower) continue;
+      var srcType = -1;
+      try { srcType = Number(cal.source.sourceType); } catch (eS) {}
+      if (srcType === 2) {
         target = cal;
+        result.isICloud = true;
         break;
       }
+      if (!localCandidate) localCandidate = cal;
     }
 
-    if (!target && autoCreate) {
-      var chosenSource = null;
-      var sources = store.sources;
-      for (var s = 0; s < sources.count; s++) {
-        var src = sources.objectAtIndex(s);
-        var srcTitle = '';
-        try { srcTitle = ObjC.unwrap(src.title) || ''; } catch (e) { srcTitle = ''; }
-        if (src.sourceType === 2 && srcTitle.trim().toLowerCase() === 'icloud') {
-          chosenSource = src;
-          break;
-        }
-      }
-      if (!chosenSource) {
-        try {
-          var defCal = entityType === 0
-            ? store.defaultCalendarForNewEvents
-            : store.defaultCalendarForNewReminders();
-          if (defCal && defCal.source) chosenSource = defCal.source;
-        } catch (e) {}
-      }
-      if (!chosenSource) {
-        for (var s2 = 0; s2 < sources.count; s2++) {
-          var src2 = sources.objectAtIndex(s2);
-          if (src2.sourceType === 2 || src2.sourceType === 0) {
-            chosenSource = src2;
-            break;
-          }
-        }
-      }
-      if (chosenSource) {
-        target = $.EKCalendar.calendarForEntityTypeEventStore(entityType, store);
-        target.title = desiredName;
-        target.source = chosenSource;
-        result.created = true;
-      }
+    var bestSource = pickBestEKSource(store, entityType);
+    var bestSourceIsCloud = bestSource ? Number(bestSource.sourceType) === 2 : false;
+
+    // Prefer creating a real iCloud calendar/list if only a local one existed and iCloud is signed in
+    if (!target && (!localCandidate || bestSourceIsCloud) && autoCreate && bestSource) {
+      target = $.EKCalendar.calendarForEntityTypeEventStore(entityType, store);
+      target.title = desiredName;
+      target.source = bestSource;
+      result.created = true;
+      result.isICloud = bestSourceIsCloud;
+    } else if (!target && localCandidate) {
+      target = localCandidate;
     }
 
-    if (target) {
-      if (Array.isArray(rgbFloat) && rgbFloat.length === 3 && typeof $.CGColorCreateGenericRGB !== 'undefined') {
-        try {
-          var cgCol = $.CGColorCreateGenericRGB(rgbFloat[0], rgbFloat[1], rgbFloat[2], 1.0);
-          target.CGColor = cgCol;
-          result.colored = true;
-        } catch (e) {}
-      }
-      var errRef = Ref();
-      if (store.saveCalendarCommitError(target, true, errRef)) {
-        result.ensured = true;
-        try { result.calendarId = ObjC.unwrap(target.calendarIdentifier) || ''; } catch (e) {}
-      }
+    if (!target) return result;
+
+    if (
+      Array.isArray(rgbFloat) &&
+      rgbFloat.length === 3 &&
+      typeof $.CGColorCreateGenericRGB !== 'undefined'
+    ) {
+      try {
+        var cgCol = $.CGColorCreateGenericRGB(rgbFloat[0], rgbFloat[1], rgbFloat[2], 1.0);
+        target.CGColor = cgCol;
+        result.colored = true;
+      } catch (eCol) {}
     }
-  } catch (e) {}
+
+    var errRef = Ref();
+    if (store.saveCalendarCommitError(target, true, errRef)) {
+      result.calendar = target;
+      try { result.calendarId = unwrapStr(target.calendarIdentifier); } catch (eId) {}
+    } else {
+      result.error = errRef[0] ? unwrapStr(errRef[0].localizedDescription) : 'Failed to save calendar/list.';
+    }
+  } catch (e) {
+    result.error = String(e && e.message ? e.message : e);
+  }
   return result;
 }
 
-function syncSingleTarget(calApp, remApp, payload) {
+function findRemindersAccountLists(remApp) {
+  var iCloudLists = [];
+  var allLists = [];
+  try {
+    var accs = remApp.accounts();
+    for (var a = 0; a < accs.length; a++) {
+      var accName = '';
+      try { accName = String(accs[a].name() || '').trim().toLowerCase(); } catch (eN) {}
+      if (accName === 'icloud') {
+        try { iCloudLists = accs[a].lists(); } catch (eL) { iCloudLists = []; }
+        break;
+      }
+    }
+  } catch (eAcc) {}
+  try { allLists = remApp.lists(); } catch (eAll) { allLists = []; }
+  return { iCloudLists: iCloudLists, allLists: allLists };
+}
+
+function findMatchingReminderList(remApp, desiredLower) {
+  if (!desiredLower) return null;
+  var grouped = findRemindersAccountLists(remApp);
+  for (var i = 0; i < grouped.iCloudLists.length; i++) {
+    try {
+      if ((grouped.iCloudLists[i].name() || '').trim().toLowerCase() === desiredLower) {
+        return grouped.iCloudLists[i];
+      }
+    } catch (e) {}
+  }
+  for (var j = 0; j < grouped.allLists.length; j++) {
+    try {
+      if ((grouped.allLists[j].name() || '').trim().toLowerCase() === desiredLower) {
+        return grouped.allLists[j];
+      }
+    } catch (e2) {}
+  }
+  return null;
+}
+
+function syncSingleTarget(calApp, remApp, ekState, payload) {
   var watchOutSynced = 0;
   var remindersSynced = 0;
   var usedCalendarName = '';
   var usedRemindersListName = '';
   var warnings = [];
+  var calendarMissing = false;
+  var remindersListMissing = false;
 
+  // -------------------------------------------------------------------------
+  // 1. Watch-Out Calendar Events
+  // -------------------------------------------------------------------------
   if (payload.watchOutEvents && payload.watchOutEvents.length > 0) {
-    if (!calApp) calApp = Application('Calendar');
     var desiredCalRaw = (payload.calendarName || '').trim();
     var desiredCal = desiredCalRaw.toLowerCase();
+    var syncedCalViaEventKit = false;
 
-    var ekCalInfo = { ensured: false, created: false, colored: false, calendarId: '' };
-    if (desiredCalRaw) {
-      ekCalInfo = ensureEventKitCollectionColor(
-        0,
-        desiredCalRaw,
-        payload.providerColorRgb,
-        Boolean(payload.autoCreateCalendar)
-      );
-      if (ekCalInfo.created) {
-        delay(0.35);
-      }
-    }
-
-    var findWritableCalByName = function(targetLower) {
-      var list = calApp.calendars();
-      var writables = [];
-      var found = null;
-      for (var i = 0; i < list.length; i++) {
-        try {
-          if (!list[i].writable()) continue;
-          writables.push(list[i]);
-          if (targetLower && (list[i].name() || '').trim().toLowerCase() === targetLower) {
-            found = list[i];
-          }
-        } catch (e) {}
-      }
-      return { found: found, writables: writables };
-    };
-
-    var scan = findWritableCalByName(desiredCal);
-    var targetCal = scan.found;
-    var writableCals = scan.writables;
-
-    if (!targetCal && desiredCalRaw && payload.autoCreateCalendar) {
-      try {
-        var newCal = calApp.Calendar({ name: desiredCalRaw });
-        calApp.calendars.push(newCal);
-        delay(0.25);
-        scan = findWritableCalByName(desiredCal);
-        targetCal = scan.found;
-        writableCals = scan.writables;
-      } catch (e) {}
-    }
-
-    if (targetCal && Array.isArray(payload.providerColorRgb) && payload.providerColorRgb.length === 3 && !ekCalInfo.colored) {
-      try { targetCal.color = payload.providerColorRgb; } catch (e) {}
-    }
-
-    if (!targetCal && writableCals.length > 0) {
-      var preferred = ['home', 'personal', 'calendar', 'work'];
-      for (var p = 0; p < preferred.length && !targetCal; p++) {
-        for (var k = 0; k < writableCals.length; k++) {
-          if ((writableCals[k].name() || '').trim().toLowerCase() === preferred[p]) {
-            targetCal = writableCals[k];
-            break;
-          }
-        }
-      }
-      if (!targetCal) targetCal = writableCals[0];
-      if (desiredCalRaw && payload.autoCreateCalendar && targetCal) {
-        var colorHint = payload.providerLabel === 'Consensus' ? 'red' : (payload.providerLabel === 'Fable' ? 'blue' : 'green');
-        warnings.push(
-          'Synced Calendar events to "' + targetCal.name() + '" because macOS Calendar prevented auto-creating a "' + desiredCalRaw + '" calendar. Create an iCloud calendar named "' + desiredCalRaw + '" (' + colorHint + ') in Apple Calendar to keep provider colors.'
+    if (ekState.eventsAuthorized && ekState.store) {
+      var ekCalTarget = null;
+      if (desiredCalRaw) {
+        var ekCalRes = ensureEventKitCollection(
+          ekState.store,
+          0,
+          desiredCalRaw,
+          payload.providerColorRgb,
+          Boolean(payload.autoCreateCalendar)
         );
+        if (ekCalRes.calendar) {
+          ekCalTarget = ekCalRes.calendar;
+        } else if (ekCalRes.error) {
+          warnings.push('EventKit Calendar "' + desiredCalRaw + '": ' + ekCalRes.error);
+        }
+      } else {
+        try { ekCalTarget = ekState.store.defaultCalendarForNewEvents; } catch (eDef) {}
       }
-    }
-    if (!targetCal) {
-      throw new Error('No writable calendar found in macOS Calendar.app.');
-    }
-    usedCalendarName = targetCal.name();
 
-    for (var w = 0; w < payload.watchOutEvents.length; w++) {
-      var ev = payload.watchOutEvents[w];
-      var sDate = new Date(ev.startIso);
-      var eDate = new Date(ev.endIso);
-      var uidTag = '[PA-UID:' + ev.uid + ']';
-      var dayBefore = new Date(sDate.getTime() - 36 * 3600 * 1000);
-      var dayAfter = new Date(eDate.getTime() + 36 * 3600 * 1000);
-      var targetSummaryNorm = normText(ev.summary);
-      var legacySummaryNorm = ev.legacySummary ? normText(ev.legacySummary) : '';
-      var matchedEvent = null;
-      try {
-        var candidates = targetCal.events.whose({
-          _and: [
-            { startDate: { _greaterThan: dayBefore } },
-            { startDate: { _lessThan: dayAfter } }
-          ]
-        })();
-        for (var c = 0; c < candidates.length; c++) {
-          var desc = '';
-          var candSummary = '';
-          var candStart = null;
-          try { desc = candidates[c].description() || ''; } catch (errD) { desc = ''; }
-          try { candSummary = candidates[c].summary() || ''; } catch (errS) { candSummary = ''; }
-          try { candStart = candidates[c].startDate(); } catch (errDt) { candStart = null; }
-          if (desc.indexOf(uidTag) !== -1) {
-            matchedEvent = candidates[c];
-            break;
-          }
-          var candSumNorm = normText(candSummary);
-          var summaryMatches =
-            candSumNorm === targetSummaryNorm ||
-            (legacySummaryNorm && candSumNorm === legacySummaryNorm);
-          if (summaryMatches) {
-            var hasWindowLine = desc.indexOf('WatchOut Window: ') !== -1;
-            var windowMatched = Boolean(
-              ev.rawDateLabel && desc.indexOf('WatchOut Window: ' + ev.rawDateLabel) !== -1,
-            );
-            var descMatched = normText(desc) === normText(ev.description);
-            var sameTimeSlot = Boolean(
-              candStart && Math.abs(candStart.getTime() - sDate.getTime()) < 60 * 60 * 1000,
-            );
-            if (
-              windowMatched ||
-              (!hasWindowLine && (descMatched || (sameCalendarDay(candStart, sDate) && sameTimeSlot)))
-            ) {
-              matchedEvent = candidates[c];
+      if (!isObjCNil(ekCalTarget)) {
+        syncedCalViaEventKit = true;
+        usedCalendarName = unwrapStr(ekCalTarget.title) || desiredCalRaw;
+
+        var minMs = Infinity;
+        var maxMs = -Infinity;
+        for (var wi = 0; wi < payload.watchOutEvents.length; wi++) {
+          var sMs = new Date(payload.watchOutEvents[wi].startIso).getTime();
+          var eMs = new Date(payload.watchOutEvents[wi].endIso).getTime();
+          if (Number.isFinite(sMs) && sMs < minMs) minMs = sMs;
+          if (Number.isFinite(eMs) && eMs > maxMs) maxMs = eMs;
+        }
+        var existingEkEvents = [];
+        if (Number.isFinite(minMs) && Number.isFinite(maxMs)) {
+          try {
+            var minNs = $.NSDate.dateWithTimeIntervalSince1970((minMs - 48 * 3600 * 1000) / 1000);
+            var maxNs = $.NSDate.dateWithTimeIntervalSince1970((maxMs + 48 * 3600 * 1000) / 1000);
+            var calArr = $.NSArray.arrayWithObject(ekCalTarget);
+            var pred = ekState.store.predicateForEventsWithStartDateEndDateCalendars(minNs, maxNs, calArr);
+            var matchedArr = ekState.store.eventsMatchingPredicate(pred);
+            if (!isObjCNil(matchedArr)) {
+              for (var ei = 0; ei < matchedArr.count; ei++) {
+                existingEkEvents.push(matchedArr.objectAtIndex(ei));
+              }
+            }
+          } catch (ePred) {}
+        }
+
+        for (var w = 0; w < payload.watchOutEvents.length; w++) {
+          var ev = payload.watchOutEvents[w];
+          var sDate = new Date(ev.startIso);
+          var uidTag = '[PA-UID:' + ev.uid + ']';
+          var targetSummaryNorm = normText(ev.summary);
+          var legacySummaryNorm = ev.legacySummary ? normText(ev.legacySummary) : '';
+          var matchedEk = null;
+
+          for (var c = 0; c < existingEkEvents.length; c++) {
+            var cand = existingEkEvents[c];
+            var candNotes = unwrapStr(cand.notes);
+            if (candNotes.indexOf(uidTag) !== -1) {
+              matchedEk = cand;
               break;
             }
+            var candSumNorm = normText(unwrapStr(cand.title));
+            var sumMatches =
+              candSumNorm === targetSummaryNorm ||
+              (legacySummaryNorm && candSumNorm === legacySummaryNorm);
+            if (sumMatches) {
+              var hasWindowLine = candNotes.indexOf('WatchOut Window: ') !== -1;
+              var windowMatched = Boolean(ev.rawDateLabel && candNotes.indexOf('WatchOut Window: ' + ev.rawDateLabel) !== -1);
+              var candStartJs = nsDateToJsDate(cand.startDate);
+              if (
+                windowMatched ||
+                normText(candNotes) === normText(ev.description) ||
+                (!hasWindowLine && sameCalendarDay(candStartJs, sDate))
+              ) {
+                matchedEk = cand;
+                break;
+              }
+            }
+          }
+
+          var ekEvt = matchedEk || $.EKEvent.eventWithEventStore(ekState.store);
+          ekEvt.calendar = ekCalTarget;
+          ekEvt.title = ev.summary;
+          ekEvt.notes = ev.description;
+          ekEvt.allDay = Boolean(ev.allDay);
+          var startNs = isoToNSDate(ev.startIso);
+          var endNs = isoToNSDate(ev.endIso);
+          if (startNs) ekEvt.startDate = startNs;
+          if (endNs) ekEvt.endDate = endNs;
+
+          try {
+            var alarmOffset = ev.allDay ? (9 * 3600) : (-30 * 60);
+            var ekAlarm = $.EKAlarm.alarmWithRelativeOffset(alarmOffset);
+            ekEvt.alarms = $.NSArray.arrayWithObject(ekAlarm);
+          } catch (eEkAl) {
+            warnings.push('Could not attach Calendar notification for "' + ev.summary + '".');
+          }
+
+          var saveErr = Ref();
+          if (ekState.store.saveEventSpanCommitError(ekEvt, 0, true, saveErr)) {
+            watchOutSynced++;
+          } else {
+            var errMsg = saveErr[0] ? unwrapStr(saveErr[0].localizedDescription) : 'save failed';
+            warnings.push('Failed saving Calendar event "' + ev.summary + '": ' + errMsg);
           }
         }
-      } catch (errQ) {}
+      }
+    }
 
-      if (matchedEvent) {
-        matchedEvent.summary = ev.summary;
-        matchedEvent.startDate = sDate;
-        matchedEvent.endDate = eDate;
-        matchedEvent.description = ev.description;
-        matchedEvent.alldayEvent = Boolean(ev.allDay);
-      } else {
-        var newEvt = calApp.Event({
-          summary: ev.summary,
-          startDate: sDate,
-          endDate: eDate,
-          description: ev.description,
-          alldayEvent: Boolean(ev.allDay)
-        });
-        targetCal.events.push(newEvt);
-        if (ev.highPriority) {
+    // Fallback to Calendar.app JXA if EventKit Calendars Full Access is not granted
+    if (!syncedCalViaEventKit) {
+      if (!calApp) calApp = Application('Calendar');
+
+      var findWritableCalByName = function(targetLower) {
+        var list = calApp.calendars();
+        var writables = [];
+        var found = null;
+        for (var i = 0; i < list.length; i++) {
           try {
-            var alarm = calApp.DisplayAlarm({ triggerInterval: ev.allDay ? 540 : -30 });
-            newEvt.displayAlarms.push(alarm);
-          } catch (eAlarm) {}
+            if (!list[i].writable()) continue;
+            writables.push(list[i]);
+            if (targetLower && (list[i].name() || '').trim().toLowerCase() === targetLower) {
+              found = list[i];
+            }
+          } catch (e) {}
+        }
+        return { found: found, writables: writables };
+      };
+
+      var scan = findWritableCalByName(desiredCal);
+      var targetCal = scan.found;
+      var writableCals = scan.writables;
+
+      if (!targetCal && desiredCalRaw && payload.autoCreateCalendar) {
+        try {
+          var newCal = calApp.Calendar({ name: desiredCalRaw });
+          calApp.calendars.push(newCal);
+          delay(0.25);
+          scan = findWritableCalByName(desiredCal);
+          targetCal = scan.found;
+          writableCals = scan.writables;
+        } catch (e) {}
+      }
+
+      if (targetCal && Array.isArray(payload.providerColorRgb) && payload.providerColorRgb.length === 3) {
+        try { targetCal.color = payload.providerColorRgb; } catch (e) {}
+      }
+
+      // NEVER cross-dump Gemini / Fable / Consensus into another provider's calendar!
+      if (!targetCal && desiredCalRaw && isProviderCollectionName(desiredCalRaw)) {
+        calendarMissing = true;
+        var authHint = ekState.eventsAuth === 2
+          ? 'Calendars permission is Denied for Terminal/Node in System Settings > Privacy & Security > Calendars.'
+          : 'macOS EventKit Full Access for Calendars is not granted yet, and AppleScript cannot auto-create "' + desiredCalRaw + '".';
+        warnings.push(
+          'Skipped Calendar events for "' + desiredCalRaw + '": ' + authHint + ' Create an iCloud calendar named "' + desiredCalRaw + '" once in Apple Calendar OR enter iCloud CalDAV credentials in Settings -> Apple Sync.'
+        );
+      } else {
+        if (!targetCal && writableCals.length > 0) {
+          var nonProviderWritables = writableCals.filter(function(cItem) {
+            try { return !isProviderCollectionName(cItem.name()); } catch (e) { return true; }
+          });
+          var preferred = ['home', 'personal', 'calendar', 'work'];
+          for (var p = 0; p < preferred.length && !targetCal; p++) {
+            for (var k = 0; k < nonProviderWritables.length; k++) {
+              if ((nonProviderWritables[k].name() || '').trim().toLowerCase() === preferred[p]) {
+                targetCal = nonProviderWritables[k];
+                break;
+              }
+            }
+          }
+          if (!targetCal && nonProviderWritables.length > 0) {
+            targetCal = nonProviderWritables[0];
+          }
+        }
+
+        if (!targetCal) {
+          calendarMissing = true;
+          warnings.push('No suitable non-conflicting writable calendar found in macOS Calendar.app.');
+        } else {
+          usedCalendarName = targetCal.name();
+          for (var w2 = 0; w2 < payload.watchOutEvents.length; w2++) {
+            var ev2 = payload.watchOutEvents[w2];
+            var sDate2 = new Date(ev2.startIso);
+            var eDate2 = new Date(ev2.endIso);
+            var uidTag2 = '[PA-UID:' + ev2.uid + ']';
+            var dayBefore2 = new Date(sDate2.getTime() - 36 * 3600 * 1000);
+            var dayAfter2 = new Date(eDate2.getTime() + 36 * 3600 * 1000);
+            var targetSummaryNorm2 = normText(ev2.summary);
+            var legacySummaryNorm2 = ev2.legacySummary ? normText(ev2.legacySummary) : '';
+            var matchedEvent2 = null;
+
+            try {
+              var cands2 = targetCal.events.whose({
+                _and: [
+                  { startDate: { _greaterThan: dayBefore2 } },
+                  { startDate: { _lessThan: dayAfter2 } }
+                ]
+              })();
+              for (var c2 = 0; c2 < cands2.length; c2++) {
+                var d2 = '';
+                var cs2 = '';
+                var cdt2 = null;
+                try { d2 = cands2[c2].description() || ''; } catch (errD2) { d2 = ''; }
+                try { cs2 = cands2[c2].summary() || ''; } catch (errS2) { cs2 = ''; }
+                try { cdt2 = cands2[c2].startDate(); } catch (errDt2) { cdt2 = null; }
+                if (d2.indexOf(uidTag2) !== -1) {
+                  matchedEvent2 = cands2[c2];
+                  break;
+                }
+                var candSumNorm2 = normText(cs2);
+                if (
+                  candSumNorm2 === targetSummaryNorm2 ||
+                  (legacySummaryNorm2 && candSumNorm2 === legacySummaryNorm2)
+                ) {
+                  var hasWin2 = d2.indexOf('WatchOut Window: ') !== -1;
+                  var winMatch2 = Boolean(ev2.rawDateLabel && d2.indexOf('WatchOut Window: ' + ev2.rawDateLabel) !== -1);
+                  if (winMatch2 || (!hasWin2 && sameCalendarDay(cdt2, sDate2))) {
+                    matchedEvent2 = cands2[c2];
+                    break;
+                  }
+                }
+              }
+            } catch (errQ2) {}
+
+            if (matchedEvent2) {
+              matchedEvent2.summary = ev2.summary;
+              matchedEvent2.startDate = sDate2;
+              matchedEvent2.endDate = eDate2;
+              matchedEvent2.description = ev2.description;
+              matchedEvent2.alldayEvent = Boolean(ev2.allDay);
+              try {
+                var curAlarms = matchedEvent2.displayAlarms();
+                if (!curAlarms || curAlarms.length === 0) {
+                  matchedEvent2.displayAlarms.push(
+                    calApp.DisplayAlarm({ triggerInterval: ev2.allDay ? 540 : -30 })
+                  );
+                }
+              } catch (eAlUpd) {}
+            } else {
+              var newEvt2 = calApp.Event({
+                summary: ev2.summary,
+                startDate: sDate2,
+                endDate: eDate2,
+                description: ev2.description,
+                alldayEvent: Boolean(ev2.allDay)
+              });
+              targetCal.events.push(newEvt2);
+              // Attach DisplayAlarm on the LIVE pushed event specifier, not the template
+              try {
+                var pushedCands = targetCal.events.whose({
+                  _and: [
+                    { startDate: { _greaterThan: dayBefore2 } },
+                    { startDate: { _lessThan: dayAfter2 } }
+                  ]
+                })();
+                for (var pc = pushedCands.length - 1; pc >= 0; pc--) {
+                  var pDesc = '';
+                  try { pDesc = pushedCands[pc].description() || ''; } catch (ePD) {}
+                  if (pDesc.indexOf(uidTag2) !== -1) {
+                    pushedCands[pc].displayAlarms.push(
+                      calApp.DisplayAlarm({ triggerInterval: ev2.allDay ? 540 : -30 })
+                    );
+                    break;
+                  }
+                }
+              } catch (eAlNew) {}
+            }
+            watchOutSynced++;
+          }
         }
       }
-      watchOutSynced++;
     }
   }
 
+  // -------------------------------------------------------------------------
+  // 2. Reminders Event Cards (Real Notifications + iCloud Lists)
+  // -------------------------------------------------------------------------
   if (payload.reminderCards && payload.reminderCards.length > 0) {
     if (!remApp) remApp = Application('Reminders');
     var desiredListRaw = (payload.remindersListName || '').trim();
     var desiredList = desiredListRaw.toLowerCase();
 
-    var ekRemInfo = { ensured: false, created: false, colored: false, calendarId: '' };
-    if (desiredListRaw) {
-      ekRemInfo = ensureEventKitCollectionColor(
-        1,
-        desiredListRaw,
-        payload.providerColorRgb,
-        Boolean(payload.autoCreateList)
-      );
-      if (ekRemInfo.created) {
-        delay(0.3);
-      }
-    }
-
-    var findListByName = function(targetLower) {
-      var listArr = remApp.lists();
-      for (var l = 0; l < listArr.length; l++) {
-        try {
-          if (targetLower && (listArr[l].name() || '').trim().toLowerCase() === targetLower) {
-            return listArr[l];
-          }
-        } catch (e) {}
-      }
-      return null;
-    };
-
-    var targetList = findListByName(desiredList);
-    if (!targetList && desiredListRaw && payload.autoCreateList) {
-      try {
-        var listProps = { name: desiredListRaw };
-        if (payload.providerColorHex) listProps.color = payload.providerColorHex;
-        var newList = remApp.List(listProps);
-        remApp.lists.push(newList);
-        delay(0.25);
-        targetList = findListByName(desiredList);
-      } catch (e) {}
-    }
-
-    if (targetList && payload.providerColorHex && !ekRemInfo.colored) {
-      try { targetList.color = payload.providerColorHex; } catch (e) {}
-    }
-
-    if (!targetList) {
-      try { targetList = remApp.defaultList(); } catch (e) {}
-    }
-    var fallbackLists = remApp.lists();
-    if (!targetList && fallbackLists.length > 0) {
-      targetList = fallbackLists[0];
-    }
-    if (!targetList) {
-      throw new Error('No reminder list found in macOS Reminders.app.');
-    }
-    usedRemindersListName = targetList.name();
-
-    var existingRems = [];
-    try {
-      existingRems = targetList.reminders.whose({ completed: false })();
-    } catch (e) {
-      existingRems = [];
-    }
-
-    for (var r = 0; r < payload.reminderCards.length; r++) {
-      var card = payload.reminderCards[r];
-      var remUidTag = '[PA-UID:' + card.uid + ']';
-      var cardTitleNorm = normText(card.title);
-      var matchedRem = null;
-      for (var er = 0; er < existingRems.length; er++) {
-        var rBody = '';
-        var rName = '';
-        try { rBody = existingRems[er].body() || ''; } catch (e) { rBody = ''; }
-        try { rName = existingRems[er].name() || ''; } catch (e) { rName = ''; }
-        if (rBody.indexOf(remUidTag) !== -1) {
-          matchedRem = existingRems[er];
-          break;
-        }
-        if (
-          normText(rName) === cardTitleNorm &&
-          (
-            (!card.whenLabel && !card.category) ||
-            (card.whenLabel && rBody.indexOf('When: ' + card.whenLabel) !== -1) ||
-            (card.category && rBody.indexOf('Domain: ' + card.category) !== -1)
-          )
-        ) {
-          matchedRem = existingRems[er];
-          break;
-        }
-      }
-
-      if (matchedRem) {
-        matchedRem.name = card.title;
-        matchedRem.body = card.body;
-        matchedRem.priority = card.priority || 0;
-        if (card.dueIso) {
-          matchedRem.dueDate = new Date(card.dueIso);
-        }
-        if (card.remindIso) {
-          try { matchedRem.remindMeDate = new Date(card.remindIso); } catch (e) {}
+    var ekRemTarget = null;
+    if (ekState.remindersAuthorized && ekState.store) {
+      if (desiredListRaw) {
+        var ekRemRes = ensureEventKitCollection(
+          ekState.store,
+          1,
+          desiredListRaw,
+          payload.providerColorRgb,
+          Boolean(payload.autoCreateList)
+        );
+        if (ekRemRes.calendar) {
+          ekRemTarget = ekRemRes.calendar;
+          if (ekRemRes.created) delay(0.35);
+        } else if (ekRemRes.error) {
+          warnings.push('EventKit Reminders "' + desiredListRaw + '": ' + ekRemRes.error);
         }
       } else {
-        var props = {
-          name: card.title,
-          body: card.body,
-          priority: card.priority || 0
-        };
-        if (card.dueIso) {
-          props.dueDate = new Date(card.dueIso);
+        try { ekRemTarget = ekState.store.defaultCalendarForNewReminders(); } catch (eDefR) {}
+      }
+    }
+
+    var targetList = findMatchingReminderList(remApp, desiredList);
+    if (!targetList && desiredListRaw && payload.autoCreateList && isObjCNil(ekRemTarget)) {
+      try {
+        var groupedAcc = findRemindersAccountLists(remApp);
+        var iCloudAcc = null;
+        var accs = remApp.accounts();
+        for (var ai = 0; ai < accs.length; ai++) {
+          var an = '';
+          try { an = String(accs[ai].name() || '').trim().toLowerCase(); } catch (eAN) {}
+          if (an === 'icloud') { iCloudAcc = accs[ai]; break; }
         }
-        var newRem = remApp.Reminder(props);
-        targetList.reminders.push(newRem);
-        if (card.remindIso) {
-          try { newRem.remindMeDate = new Date(card.remindIso); } catch (e) {}
+        var newList = remApp.List({ name: desiredListRaw });
+        if (iCloudAcc) {
+          iCloudAcc.lists.push(newList);
+        } else {
+          remApp.lists.push(newList);
+        }
+        delay(0.3);
+        targetList = findMatchingReminderList(remApp, desiredList);
+        if (targetList && payload.providerColorHex) {
+          try { targetList.color = payload.providerColorHex; } catch (eLC) {}
+        }
+      } catch (eCreateList) {}
+    }
+
+    // NEVER silently dump Fable or Consensus into Gemini!
+    if (!targetList && isObjCNil(ekRemTarget)) {
+      if (desiredListRaw && isProviderCollectionName(desiredListRaw)) {
+        remindersListMissing = true;
+        warnings.push(
+          'Skipped Reminders for "' + desiredListRaw + '" because macOS prevented creating list "' + desiredListRaw + '" (did not dump into another provider list). Grant Reminders Full Access in System Settings > Privacy & Security > Reminders or create an iCloud list named "' + desiredListRaw + '".'
+        );
+      } else {
+        var neutralLists = findRemindersAccountLists(remApp).allLists.filter(function(lItem) {
+          try { return !isProviderCollectionName(lItem.name()); } catch (e) { return true; }
+        });
+        try {
+          var defList = remApp.defaultList();
+          if (defList && !isProviderCollectionName(defList.name())) targetList = defList;
+        } catch (eDefL) {}
+        if (!targetList && neutralLists.length > 0) targetList = neutralLists[0];
+        if (!targetList) {
+          remindersListMissing = true;
+          warnings.push('No suitable reminder list found in macOS Reminders.app.');
         }
       }
-      remindersSynced++;
+    }
+
+    if (targetList || !isObjCNil(ekRemTarget)) {
+      usedRemindersListName = !isObjCNil(ekRemTarget)
+        ? (unwrapStr(ekRemTarget.title) || desiredListRaw)
+        : targetList.name();
+
+      var existingRems = [];
+      if (targetList) {
+        try { existingRems = targetList.reminders.whose({ completed: false })(); } catch (eExR) { existingRems = []; }
+      }
+
+      for (var r = 0; r < payload.reminderCards.length; r++) {
+        var card = payload.reminderCards[r];
+        var remUidTag = '[PA-UID:' + card.uid + ']';
+        var cardTitleNorm = normText(card.title);
+        var matchedRem = null;
+
+        for (var er = 0; er < existingRems.length; er++) {
+          var rBody = '';
+          var rName = '';
+          try { rBody = existingRems[er].body() || ''; } catch (e) { rBody = ''; }
+          try { rName = existingRems[er].name() || ''; } catch (e) { rName = ''; }
+          if (rBody.indexOf(remUidTag) !== -1) {
+            matchedRem = existingRems[er];
+            break;
+          }
+          if (
+            normText(rName) === cardTitleNorm &&
+            (
+              (!card.whenLabel && !card.category) ||
+              (card.whenLabel && rBody.indexOf('When: ' + card.whenLabel) !== -1) ||
+              (card.category && rBody.indexOf('Domain: ' + card.category) !== -1)
+            )
+          ) {
+            matchedRem = existingRems[er];
+            break;
+          }
+        }
+
+        if (ekState.remindersAuthorized && ekState.store && !isObjCNil(ekRemTarget)) {
+          var ekRem = null;
+          if (matchedRem) {
+            try {
+              var remIdRaw = String(matchedRem.id() || '');
+              var remUuid = remIdRaw.replace(/^x-apple-reminder:\\/\\//i, '').trim();
+              if (remUuid) {
+                var candEk = ekState.store.calendarItemWithIdentifier(remUuid);
+                if (!isObjCNil(candEk)) {
+                  ekRem = candEk;
+                }
+              }
+            } catch (eLookup) {}
+            if (!ekRem) {
+              try { remApp.delete(matchedRem); } catch (eDelOld) {}
+            }
+          }
+          if (!ekRem) {
+            ekRem = $.EKReminder.reminderWithEventStore(ekState.store);
+          }
+
+          ekRem.calendar = ekRemTarget;
+          ekRem.title = card.title;
+          ekRem.notes = card.body;
+          ekRem.priority = Number(card.priority || 0);
+          if (card.dueIso) {
+            var dueDt = new Date(card.dueIso);
+            if (!Number.isNaN(dueDt.getTime())) {
+              ekRem.dueDateComponents = jsDateToNSDateComponents(dueDt);
+            }
+          }
+          if (card.remindIso) {
+            var remNs = isoToNSDate(card.remindIso);
+            if (remNs) {
+              ekRem.alarms = $.NSArray.arrayWithObject($.EKAlarm.alarmWithAbsoluteDate(remNs));
+            }
+          }
+
+          var remSaveErr = Ref();
+          if (ekState.store.saveReminderCommitError(ekRem, true, remSaveErr)) {
+            remindersSynced++;
+          } else {
+            var remErrTxt = remSaveErr[0] ? unwrapStr(remSaveErr[0].localizedDescription) : 'save failed';
+            warnings.push('Failed saving Reminder "' + card.title + '": ' + remErrTxt);
+          }
+        } else if (targetList) {
+          // Reminders.app JXA path: pass remindMeDate INSIDE props AND verify on live item!
+          if (matchedRem) {
+            matchedRem.name = card.title;
+            matchedRem.body = card.body;
+            matchedRem.priority = card.priority || 0;
+            if (card.dueIso) matchedRem.dueDate = new Date(card.dueIso);
+            if (card.remindIso) {
+              try {
+                matchedRem.remindMeDate = new Date(card.remindIso);
+              } catch (eRmUpd) {
+                warnings.push('Reminder notification time could not be updated for "' + card.title + '".');
+              }
+            }
+          } else {
+            var remProps = {
+              name: card.title,
+              body: card.body,
+              priority: card.priority || 0
+            };
+            if (card.dueIso) remProps.dueDate = new Date(card.dueIso);
+            if (card.remindIso) remProps.remindMeDate = new Date(card.remindIso);
+            var newRem = remApp.Reminder(remProps);
+            targetList.reminders.push(newRem);
+
+            if (card.remindIso) {
+              try {
+                var liveCands = targetList.reminders.whose({ completed: false })();
+                for (var lc = liveCands.length - 1; lc >= 0; lc--) {
+                  var lb = '';
+                  try { lb = liveCands[lc].body() || ''; } catch (eLB) {}
+                  if (lb.indexOf(remUidTag) !== -1) {
+                    var curRmd = null;
+                    try { curRmd = liveCands[lc].remindMeDate(); } catch (eGR) { curRmd = null; }
+                    if (!curRmd) {
+                      liveCands[lc].remindMeDate = new Date(card.remindIso);
+                    }
+                    break;
+                  }
+                }
+              } catch (eLiveRem) {
+                warnings.push('Reminder notification trigger could not be verified for "' + card.title + '". Grant Reminders permission in System Settings > Privacy & Security > Reminders for guaranteed alerts.');
+              }
+            }
+          }
+          remindersSynced++;
+        }
+      }
     }
   }
 
@@ -1973,6 +2361,8 @@ function syncSingleTarget(calApp, remApp, payload) {
     remindersSynced: remindersSynced,
     calendarName: usedCalendarName,
     remindersListName: usedRemindersListName,
+    calendarMissing: calendarMissing,
+    remindersListMissing: remindersListMissing,
     warnings: warnings
   };
 }
@@ -1983,12 +2373,21 @@ function run() {
   var targets = Array.isArray(payload.targets) && payload.targets.length > 0 ? payload.targets : [payload];
   var calApp = null;
   var remApp = null;
+  var ekState = createEventKitState();
   var totalWatchOut = 0;
   var totalReminders = 0;
   var firstCalName = '';
   var firstRemName = '';
   var allWarnings = [];
+  var seenWarnings = {};
   var targetResults = [];
+
+  var addWarning = function(msg) {
+    if (msg && !seenWarnings[msg]) {
+      seenWarnings[msg] = true;
+      allWarnings.push(msg);
+    }
+  };
 
   for (var t = 0; t < targets.length; t++) {
     var tgt = targets[t];
@@ -1998,18 +2397,20 @@ function run() {
         watchOutSynced: 0,
         remindersSynced: 0,
         calendarName: '',
-        remindersListName: ''
+        remindersListName: '',
+        calendarMissing: false,
+        remindersListMissing: false
       });
       continue;
     }
-    var res = syncSingleTarget(calApp, remApp, tgt);
+    var res = syncSingleTarget(calApp, remApp, ekState, tgt);
     totalWatchOut += res.watchOutSynced;
     totalReminders += res.remindersSynced;
     if (!firstCalName && res.calendarName) firstCalName = res.calendarName;
     if (!firstRemName && res.remindersListName) firstRemName = res.remindersListName;
     if (res.warnings && res.warnings.length > 0) {
       for (var wi = 0; wi < res.warnings.length; wi++) {
-        allWarnings.push(res.warnings[wi]);
+        addWarning(res.warnings[wi]);
       }
     }
     targetResults.push({
@@ -2017,7 +2418,9 @@ function run() {
       watchOutSynced: res.watchOutSynced,
       remindersSynced: res.remindersSynced,
       calendarName: res.calendarName,
-      remindersListName: res.remindersListName
+      remindersListName: res.remindersListName,
+      calendarMissing: Boolean(res.calendarMissing),
+      remindersListMissing: Boolean(res.remindersListMissing)
     });
   }
 
@@ -2026,6 +2429,8 @@ function run() {
     remindersSynced: totalReminders,
     calendarName: firstCalName,
     remindersListName: firstRemName,
+    ekEventsAuth: ekState.eventsAuth,
+    ekRemindersAuth: ekState.remindersAuth,
     targetResults: targetResults,
     warnings: allWarnings
   });
@@ -2034,6 +2439,7 @@ function run() {
 
 const JXA_UNSYNC_SCRIPT = `
 ObjC.import('Foundation');
+try { ObjC.import('EventKit'); } catch (e) {}
 
 function normText(s) {
   return String(s || '').trim().toLowerCase().replace(/\\s+/g, ' ');
@@ -2046,6 +2452,23 @@ function sameCalendarDay(a, b) {
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate()
   );
+}
+
+function isObjCNil(obj) {
+  if (!obj) return true;
+  try {
+    if (typeof obj.isNil === 'function' && obj.isNil()) return true;
+  } catch (e) {}
+  return false;
+}
+
+function unwrapStr(val) {
+  if (isObjCNil(val)) return '';
+  try {
+    return String(ObjC.unwrap(val) || '');
+  } catch (e) {
+    return '';
+  }
 }
 
 function prioritizeNamedItems(items, primaryLower, commonNames) {
@@ -2070,12 +2493,58 @@ function prioritizeNamedItems(items, primaryLower, commonNames) {
   return ranked.map(function(entry) { return entry.item; });
 }
 
-function unsyncSingleTarget(payload) {
+function unsyncSingleTarget(ekStore, ekEventsAuthorized, payload) {
   var watchOutRemoved = 0;
   var remindersRemoved = 0;
   var warnings = [];
 
   if (payload.watchOutEvents && payload.watchOutEvents.length > 0) {
+    if (ekEventsAuthorized && !isObjCNil(ekStore)) {
+      try {
+        var ekCals = ekStore.calendarsForEntityType(0);
+        var desiredLower = (payload.calendarName || '').trim().toLowerCase();
+        var orderedEkCals = [];
+        for (var ci0 = 0; ci0 < ekCals.count; ci0++) {
+          var ekCal = ekCals.objectAtIndex(ci0);
+          if (!ekCal.allowsContentModifications) continue;
+          var cTitle = unwrapStr(ekCal.title).trim().toLowerCase();
+          if (desiredLower && cTitle === desiredLower) {
+            orderedEkCals.unshift(ekCal);
+          } else {
+            orderedEkCals.push(ekCal);
+          }
+        }
+        var calNsArr = $.NSMutableArray.alloc.init;
+        for (var ci1 = 0; ci1 < orderedEkCals.length; ci1++) {
+          calNsArr.addObject(orderedEkCals[ci1]);
+        }
+        if (calNsArr.count > 0) {
+          for (var w0 = 0; w0 < payload.watchOutEvents.length; w0++) {
+            var ev0 = payload.watchOutEvents[w0];
+            var sDate0 = new Date(ev0.startIso);
+            var eDate0 = new Date(ev0.endIso);
+            var uidTag0 = '[PA-UID:' + ev0.uid + ']';
+            var minNs0 = $.NSDate.dateWithTimeIntervalSince1970((sDate0.getTime() - 36 * 3600 * 1000) / 1000);
+            var maxNs0 = $.NSDate.dateWithTimeIntervalSince1970((eDate0.getTime() + 36 * 3600 * 1000) / 1000);
+            var pred0 = ekStore.predicateForEventsWithStartDateEndDateCalendars(minNs0, maxNs0, calNsArr);
+            var cands0 = ekStore.eventsMatchingPredicate(pred0);
+            if (!isObjCNil(cands0)) {
+              for (var k0 = cands0.count - 1; k0 >= 0; k0--) {
+                var item0 = cands0.objectAtIndex(k0);
+                var notes0 = unwrapStr(item0.notes);
+                if (notes0.indexOf(uidTag0) !== -1) {
+                  var remErr0 = Ref();
+                  if (ekStore.removeEventSpanCommitError(item0, 0, true, remErr0)) {
+                    watchOutRemoved++;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (eEkU) {}
+    }
+
     var calApp = Application('Calendar');
     var allCals = calApp.calendars();
     var writableCals = [];
@@ -2124,7 +2593,7 @@ function unsyncSingleTarget(payload) {
             if (summaryMatched) {
               var hasWindowLine = desc.indexOf('WatchOut Window: ') !== -1;
               var windowMatched = Boolean(
-                ev.rawDateLabel && desc.indexOf('WatchOut Window: ' + ev.rawDateLabel) !== -1,
+                ev.rawDateLabel && desc.indexOf('WatchOut Window: ' + ev.rawDateLabel) !== -1
               );
               var descMatched = normText(desc) === normText(ev.description);
               var candStart = null;
@@ -2247,13 +2716,22 @@ function run() {
   var rawEnv = $.NSProcessInfo.processInfo.environment.objectForKey('PA_SYNC_PAYLOAD');
   var payload = JSON.parse(ObjC.unwrap(rawEnv));
   var targets = Array.isArray(payload.targets) && payload.targets.length > 0 ? payload.targets : [payload];
+  var ekEventsAuthorized = false;
+  var ekStore = null;
+  try {
+    if (typeof $.EKEventStore !== 'undefined') {
+      ekEventsAuthorized = Number($.EKEventStore.authorizationStatusForEntityType(0)) === 3;
+      if (ekEventsAuthorized) ekStore = $.EKEventStore.alloc.init;
+    }
+  } catch (eEk) {}
+
   var totalWatchOutRemoved = 0;
   var totalRemindersRemoved = 0;
   var allWarnings = [];
   var targetResults = [];
 
   for (var t = 0; t < targets.length; t++) {
-    var res = unsyncSingleTarget(targets[t]);
+    var res = unsyncSingleTarget(ekStore, ekEventsAuthorized, targets[t]);
     totalWatchOutRemoved += res.watchOutRemoved;
     totalRemindersRemoved += res.remindersRemoved;
     if (res.warnings && res.warnings.length > 0) {
@@ -2540,15 +3018,13 @@ function buildVEventIcs(ev: WatchOutSyncPayloadItem): string {
     lines.push('PRIORITY:1');
   }
 
-  if (ev.highPriority) {
-    lines.push(
-      'BEGIN:VALARM',
-      'ACTION:DISPLAY',
-      `DESCRIPTION:${escapeIcsText(ev.summary)}`,
-      ev.allDay ? 'TRIGGER;VALUE=DURATION:PT9H' : 'TRIGGER:-PT30M',
-      'END:VALARM',
-    );
-  }
+  lines.push(
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${escapeIcsText(ev.summary)}`,
+    ev.allDay ? 'TRIGGER;VALUE=DURATION:PT9H' : 'TRIGGER:-PT30M',
+    'END:VALARM',
+  );
 
   lines.push('END:VEVENT', 'END:VCALENDAR', '');
   return lines.join('\r\n');
@@ -3190,12 +3666,16 @@ export async function syncReportToApple(params: {
       remindersSynced?: number;
       calendarName?: string;
       remindersListName?: string;
+      ekEventsAuth?: number;
+      ekRemindersAuth?: number;
       targetResults?: Array<{
         providerLabel?: string;
         watchOutSynced?: number;
         remindersSynced?: number;
         calendarName?: string;
         remindersListName?: string;
+        calendarMissing?: boolean;
+        remindersListMissing?: boolean;
       }>;
       warnings?: string[];
     }>(JXA_SYNC_SCRIPT, {
@@ -3222,6 +3702,61 @@ export async function syncReportToApple(params: {
     });
 
     const targetResults = Array.isArray(osaRes.targetResults) ? osaRes.targetResults : [];
+    let finalWatchOutSynced = osaRes.watchOutSynced ?? 0;
+    const finalRemindersSynced = osaRes.remindersSynced ?? 0;
+    let finalCalName = osaRes.calendarName || undefined;
+    let transport: AppleSyncResult['transport'] = 'macos';
+    let finalWarnings = Array.isArray(osaRes.warnings) ? [...osaRes.warnings] : [];
+
+    // If macOS Calendar.app lacked EventKit permission to create iCloud calendars AND CalDAV credentials exist,
+    // automatically upgrade Calendar Watch-Out sync to iCloud CalDAV (preserving native EventKit/Reminders sync).
+    const missingCalTargets = bundle.targets.filter((t) => {
+      const tr = targetResults.find(
+        (r) => (r.providerLabel || '').trim().toLowerCase() === t.providerLabel.trim().toLowerCase(),
+      );
+      return Boolean(tr?.calendarMissing) && t.watchOutEvents.length > 0;
+    });
+
+    if (missingCalTargets.length > 0 && resolved.appleId && resolved.appPassword) {
+      try {
+        const calDavCalRes = await syncMultiViaICloudCalDav({
+          appleId: resolved.appleId,
+          appPassword: resolved.appPassword,
+          targets: missingCalTargets.map((t) => ({
+            ...t,
+            reminderCards: [],
+          })),
+        });
+        if (calDavCalRes.watchOutSynced > 0) {
+          finalWatchOutSynced += calDavCalRes.watchOutSynced;
+          finalCalName = finalCalName || calDavCalRes.calendarName;
+          transport = finalRemindersSynced > 0 ? 'hybrid' : 'caldav';
+          finalWarnings = finalWarnings.filter((w) => !w.includes('Skipped Calendar events'));
+          for (const cr of calDavCalRes.targetResults) {
+            const match = targetResults.find(
+              (r) =>
+                (r.providerLabel || '').trim().toLowerCase() ===
+                cr.providerLabel.trim().toLowerCase(),
+            );
+            if (match) {
+              match.watchOutSynced = (match.watchOutSynced ?? 0) + cr.watchOutSynced;
+              match.calendarName = cr.calendarName || match.calendarName;
+              match.calendarMissing = false;
+            }
+          }
+        }
+        if (calDavCalRes.warnings.length > 0) {
+          finalWarnings.push(...calDavCalRes.warnings);
+        }
+      } catch (calErr) {
+        finalWarnings.push(
+          calErr instanceof Error
+            ? calErr.message
+            : 'iCloud CalDAV fallback for Calendar events failed.',
+        );
+      }
+    }
+
     const consensusRes = targetResults.find(
       (r) => (r.providerLabel || '').trim().toLowerCase() === 'consensus',
     );
@@ -3229,23 +3764,16 @@ export async function syncReportToApple(params: {
       .filter((t) => t.watchOutEvents.length > 0 || t.reminderCards.length > 0)
       .map((t) => t.providerLabel);
 
-    const expectedWatchTotal = bundle.targets.reduce(
-      (s, t) => s + t.watchOutEvents.length,
-      0,
-    );
-    const expectedRemTotal = bundle.targets.reduce(
-      (s, t) => s + t.reminderCards.length,
-      0,
-    );
+    const anythingSynced = finalWatchOutSynced > 0 || finalRemindersSynced > 0;
 
     return {
-      ok: true,
-      transport: 'macos',
+      ok: anythingSynced,
+      transport,
       providerLabel: bundle.hasConsensusPair ? 'Gemini + Fable' : bundle.primaryProviderLabel,
       reportTitle: bundle.reportTitle,
-      watchOutSyncedCount: osaRes.watchOutSynced ?? expectedWatchTotal,
-      eventCardsSyncedCount: osaRes.remindersSynced ?? expectedRemTotal,
-      calendarName: osaRes.calendarName || undefined,
+      watchOutSyncedCount: finalWatchOutSynced,
+      eventCardsSyncedCount: finalRemindersSynced,
+      calendarName: finalCalName,
       remindersListName: osaRes.remindersListName || undefined,
       ...(bundle.hasConsensusPair
         ? {
@@ -3258,7 +3786,14 @@ export async function syncReportToApple(params: {
         : {}),
       syncedProviders,
       syncedReportIds: bundle.syncedReportIds,
-      warnings: Array.isArray(osaRes.warnings) && osaRes.warnings.length > 0 ? osaRes.warnings : undefined,
+      ...(finalWarnings.length > 0 ? { warnings: finalWarnings } : {}),
+      ...(!anythingSynced
+        ? {
+            error:
+              finalWarnings[0] ||
+              'No items could be synced to Apple Calendar or Reminders. Verify Calendar & Reminders permissions in System Settings.',
+          }
+        : {}),
     };
   }
 
