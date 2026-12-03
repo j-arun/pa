@@ -19,7 +19,25 @@ const SETTINGS_KEY = 'fluent_paw_settings_v1';
 const CONVERSATION_KEY = 'fluent_paw_conversation_v1';
 const RATED_THREADS_KEY = 'fluent_paw_rated_threads_v1';
 export const PROD_RATED_THREADS_KEY = 'fluent_paw_prod_rated_threads_v1';
+export const PROD_ACTIVE_PERSON_SESSION_KEY = 'pa_prod_active_person_v1';
+export const PROD_LAST_PERSON_ID_KEY = 'pa_prod_last_person_id_v1';
 const SCOPE_KEY = 'fluent_paw_scope_v1';
+
+export function getProdRatedThreadsStorageKey(personId?: string): string {
+  const safeId = (personId || '').trim();
+  return safeId ? `${PROD_RATED_THREADS_KEY}:${safeId}` : PROD_RATED_THREADS_KEY;
+}
+
+export function getSyncedReportsStorageKey(
+  isProductionApp: boolean,
+  personId?: string,
+): string {
+  const safeId = (personId || '').trim();
+  if (isProductionApp && safeId) {
+    return `pa_workbench_synced_reports_v1:${safeId}`;
+  }
+  return 'pa_workbench_synced_reports_v1';
+}
 function isPromptDomain(raw: unknown): raw is PromptDomain {
   return typeof raw === 'string' && PROMPT_DOMAINS.includes(raw as PromptDomain);
 }
@@ -146,6 +164,7 @@ export const DEFAULT_SETTINGS: WorkbenchSettings = {
     port: 3000,
     path: '/api/content',
     queryTemplate: 'date={month}/{year}&variant=compact',
+    variant: 'compact',
   },
   publicLlm: {
     activeAdapter: 'gemini',
@@ -296,6 +315,8 @@ export function loadSettings(): WorkbenchSettings {
           parsed.referenceContextApi.queryTemplate.trim()
             ? parsed.referenceContextApi.queryTemplate.trim()
             : DEFAULT_SETTINGS.referenceContextApi.queryTemplate,
+        variant:
+          parsed.referenceContextApi?.variant === 'baseline' ? 'baseline' : 'compact',
       },
       publicLlm: {
         activeAdapter:

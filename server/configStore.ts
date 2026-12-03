@@ -243,6 +243,38 @@ export function resolveProductionReportsDir(customDir?: string): string {
   return path.join(resolveConfigDir(), 'whatsup', 'reports');
 }
 
+export function sanitizePersonFolderSegment(personId?: string): string {
+  const trimmed = (personId || '').trim();
+  if (!trimmed) return '';
+  const cleaned = trimmed
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return '';
+  }
+  return cleaned;
+}
+
+export function resolveProductionUserReportsDir(
+  customDir?: string,
+  personId?: string,
+): string {
+  const baseDir = resolveProductionReportsDir(customDir);
+  const safePerson = sanitizePersonFolderSegment(personId);
+  if (!safePerson) {
+    return baseDir;
+  }
+  const pathImpl = process.platform === 'win32' ? path.win32 : path;
+  const resolved = pathImpl.resolve(baseDir, safePerson);
+  const rel = pathImpl.relative(baseDir, resolved);
+  if (!rel || rel.startsWith('..') || pathImpl.isAbsolute(rel)) {
+    return baseDir;
+  }
+  return resolved;
+}
+
 export function formatProductionReportsDirDisplay(resolvedDir: string): string {
   if (process.platform === 'win32') {
     return resolvedDir.replace(/\\/g, '/');
@@ -296,6 +328,7 @@ export const DEFAULT_WORKBENCH_CONFIG: WorkbenchSettings = {
     port: 3000,
     path: '/api/content',
     queryTemplate: 'date={month}/{year}&variant=compact',
+    variant: 'compact',
   },
   publicLlm: {
     activeAdapter: 'gemini',
@@ -446,6 +479,8 @@ export function mergeConfigWithDefaults(
         parsed.referenceContextApi.queryTemplate.trim()
           ? parsed.referenceContextApi.queryTemplate.trim()
           : DEFAULT_WORKBENCH_CONFIG.referenceContextApi.queryTemplate,
+      variant:
+        parsed.referenceContextApi?.variant === 'baseline' ? 'baseline' : 'compact',
     },
     publicLlm: {
       activeAdapter:

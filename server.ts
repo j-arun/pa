@@ -17,9 +17,18 @@ import {
   formatProductionReportsDirDisplay,
   readLocalConfigFile,
   resolveProductionReportsDir,
+  resolveProductionUserReportsDir,
   sanitizeConfigForClient,
+  sanitizePersonFolderSegment,
   writeLocalConfigFile,
 } from './server/configStore.ts';
+import {
+  buildPersonsApiUrl,
+  buildReferenceContextUrl,
+  extractPlainTextResponse,
+  isSpaHtmlShellResponse,
+  normalizePersonsPayload,
+} from './src/utils/referenceContextFetch.ts';
 import {
   deleteStoredReport,
   deleteStoredReportsBulk,
@@ -115,12 +124,10 @@ async function startServer() {
     }
   });
 
-  const resolveEffectiveProdReportsDir = (explicitDir?: string) => {
+  const resolveEffectiveProdReportsDir = (explicitDir?: string, personId?: string): string => {
     const trimmed = (explicitDir || '').trim();
-    if (trimmed) {
-      return resolveProductionReportsDir(trimmed);
-    }
-    return resolveProductionReportsDir(readLocalConfigFile().config.prodReportsDir);
+    const baseCustomDir = trimmed || readLocalConfigFile().config.prodReportsDir;
+    return resolveProductionUserReportsDir(baseCustomDir, personId);
   };
 
   app.get('/api/reports', (req, res) => {
@@ -128,12 +135,23 @@ async function startServer() {
       const isProductionReq = req.query.mode === 'production';
       const layout: ReportFolderLayout = isProductionReq ? 'production' : 'dev';
       const explicitDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      const personId =
+        isProductionReq && typeof req.query.personId === 'string'
+          ? sanitizePersonFolderSegment(req.query.personId)
+          : '';
+      const prodUserDir = isProductionReq
+        ? resolveEffectiveProdReportsDir(explicitDir, personId)
+        : '';
       const queryDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? prodUserDir
         : explicitDir || readLocalConfigFile().config.reportsDir;
+      if (isProductionReq && personId && prodUserDir && !fs.existsSync(prodUserDir)) {
+        fs.mkdirSync(prodUserDir, { recursive: true });
+      }
       const result = listStoredReports(queryDir, layout);
       return res.json({
         ...result,
+        personId: personId || undefined,
         defaultProductionReportsDir: formatProductionReportsDirDisplay(
           resolveProductionReportsDir(),
         ),
@@ -156,8 +174,12 @@ async function startServer() {
       const reportId = decodeURIComponent(req.params.id || '');
       const isProductionReq = req.query.mode === 'production';
       const explicitDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      const personId =
+        isProductionReq && typeof req.query.personId === 'string'
+          ? sanitizePersonFolderSegment(req.query.personId)
+          : '';
       const queryDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, personId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
       const result = readStoredReportHtml(reportId, queryDir);
       if (!result) {
@@ -177,11 +199,12 @@ async function startServer() {
   app.put('/api/reports/:id', (req, res) => {
     try {
       const reportId = decodeURIComponent(req.params.id || '');
-      const { record, html, reportsDir, mode } = req.body as {
+      const { record, html, reportsDir, mode, personId } = req.body as {
         record?: RatedThreadRecord;
         html?: string;
         reportsDir?: string;
         mode?: string;
+        personId?: string;
       };
       if (!record || !Array.isArray(record.turns)) {
         return res.status(400).json({ error: 'Valid report record is required.' });
@@ -189,8 +212,17 @@ async function startServer() {
       const isProductionReq = req.query.mode === 'production' || mode === 'production';
       const layout: ReportFolderLayout = isProductionReq ? 'production' : 'dev';
       const explicitDir = typeof reportsDir === 'string' ? reportsDir.trim() : '';
+      const rawPersonId =
+        typeof personId === 'string'
+          ? personId
+          : typeof req.query.personId === 'string'
+            ? req.query.personId
+            : '';
+      const resolvedPersonId = isProductionReq
+        ? sanitizePersonFolderSegment(rawPersonId)
+        : '';
       const targetDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, resolvedPersonId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
       const saved = saveStoredReport(
         { ...record, id: reportId || record.id },
@@ -219,8 +251,12 @@ async function startServer() {
       const reportId = decodeURIComponent(req.params.id || '');
       const isProductionReq = req.query.mode === 'production';
       const explicitDir = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+      const personId =
+        isProductionReq && typeof req.query.personId === 'string'
+          ? sanitizePersonFolderSegment(req.query.personId)
+          : '';
       const queryDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, personId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
       const result = deleteStoredReport(reportId, queryDir);
       return res.json(result);
@@ -236,18 +272,28 @@ async function startServer() {
 
   app.post('/api/reports/bulk-delete', (req, res) => {
     try {
-      const { reportIds, reportsDir, mode } = req.body as {
+      const { reportIds, reportsDir, mode, personId } = req.body as {
         reportIds?: string[];
         reportsDir?: string;
         mode?: string;
+        personId?: string;
       };
       if (!Array.isArray(reportIds) || reportIds.length === 0) {
         return res.status(400).json({ error: 'reportIds array is required.' });
       }
       const isProductionReq = req.query.mode === 'production' || mode === 'production';
       const explicitDir = typeof reportsDir === 'string' ? reportsDir.trim() : '';
+      const rawPersonId =
+        typeof personId === 'string'
+          ? personId
+          : typeof req.query.personId === 'string'
+            ? req.query.personId
+            : '';
+      const resolvedPersonId = isProductionReq
+        ? sanitizePersonFolderSegment(rawPersonId)
+        : '';
       const targetDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, resolvedPersonId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
       const result = deleteStoredReportsBulk(reportIds, targetDir);
       return res.json(result);
@@ -300,6 +346,7 @@ async function startServer() {
       const {
         reportsDir,
         mode,
+        personId,
         record: clientRecord,
         siblingRecords,
         fallback,
@@ -307,6 +354,7 @@ async function startServer() {
       } = (req.body || {}) as {
         reportsDir?: string;
         mode?: string;
+        personId?: string;
         record?: RatedThreadRecord;
         siblingRecords?: RatedThreadRecord[];
         fallback?: AppleSyncFallbackPayload;
@@ -315,8 +363,17 @@ async function startServer() {
       const isProductionReq = req.query.mode === 'production' || mode === 'production';
       const layout: ReportFolderLayout = isProductionReq ? 'production' : 'dev';
       const explicitDir = typeof reportsDir === 'string' ? reportsDir.trim() : '';
+      const rawPersonId =
+        typeof personId === 'string'
+          ? personId
+          : typeof req.query.personId === 'string'
+            ? req.query.personId
+            : '';
+      const resolvedPersonId = isProductionReq
+        ? sanitizePersonFolderSegment(rawPersonId)
+        : '';
       const targetDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, resolvedPersonId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
 
       const diskRecord = getStoredReportById(reportId, targetDir, layout);
@@ -376,6 +433,7 @@ async function startServer() {
       const {
         reportsDir,
         mode,
+        personId,
         record: clientRecord,
         siblingRecords,
         fallback,
@@ -383,6 +441,7 @@ async function startServer() {
       } = (req.body || {}) as {
         reportsDir?: string;
         mode?: string;
+        personId?: string;
         record?: RatedThreadRecord;
         siblingRecords?: RatedThreadRecord[];
         fallback?: AppleSyncFallbackPayload;
@@ -391,8 +450,17 @@ async function startServer() {
       const isProductionReq = req.query.mode === 'production' || mode === 'production';
       const layout: ReportFolderLayout = isProductionReq ? 'production' : 'dev';
       const explicitDir = typeof reportsDir === 'string' ? reportsDir.trim() : '';
+      const rawPersonId =
+        typeof personId === 'string'
+          ? personId
+          : typeof req.query.personId === 'string'
+            ? req.query.personId
+            : '';
+      const resolvedPersonId = isProductionReq
+        ? sanitizePersonFolderSegment(rawPersonId)
+        : '';
       const targetDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, resolvedPersonId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
 
       const diskRecord = getStoredReportById(reportId, targetDir, layout);
@@ -449,13 +517,14 @@ async function startServer() {
   app.patch('/api/reports/:id', (req, res) => {
     try {
       const reportId = decodeURIComponent(req.params.id || '');
-      const { name, comment, moveTarget, itemFeedback, reportsDir, mode } = req.body as {
+      const { name, comment, moveTarget, itemFeedback, reportsDir, mode, personId } = req.body as {
         name?: string;
         comment?: string;
         moveTarget?: ReportMetadataUpdatePayload['moveTarget'];
         itemFeedback?: ReportMetadataUpdatePayload['itemFeedback'];
         reportsDir?: string;
         mode?: string;
+        personId?: string;
       };
       const hasName = typeof name === 'string' && name.trim().length > 0;
       const hasComment = typeof comment === 'string';
@@ -475,8 +544,17 @@ async function startServer() {
       const isProductionReq = req.query.mode === 'production' || mode === 'production';
       const layout: ReportFolderLayout = isProductionReq ? 'production' : 'dev';
       const explicitDir = typeof reportsDir === 'string' ? reportsDir.trim() : '';
+      const rawPersonId =
+        typeof personId === 'string'
+          ? personId
+          : typeof req.query.personId === 'string'
+            ? req.query.personId
+            : '';
+      const resolvedPersonId = isProductionReq
+        ? sanitizePersonFolderSegment(rawPersonId)
+        : '';
       const targetDir = isProductionReq
-        ? resolveEffectiveProdReportsDir(explicitDir)
+        ? resolveEffectiveProdReportsDir(explicitDir, resolvedPersonId)
         : explicitDir || readLocalConfigFile().config.reportsDir;
       const result = updateStoredReportMetadata(
         reportId,
@@ -648,18 +726,95 @@ async function startServer() {
     }
   });
 
+  app.post('/api/persons/fetch', async (req, res) => {
+    try {
+      const { apiConfig } = (req.body || {}) as {
+        apiConfig?: Partial<WorkbenchSettings['referenceContextApi']>;
+      };
+
+      const saved = readLocalConfigFile().config.referenceContextApi;
+      const rawHost = (apiConfig?.hostname ?? saved.hostname ?? 'localhost').trim();
+      const rawPort = Number(apiConfig?.port ?? saved.port ?? 3000);
+
+      if (!rawHost) {
+        return res.status(400).json({
+          error: 'API hostname is required in Settings.',
+        });
+      }
+
+      const targetUrl = buildPersonsApiUrl({
+        hostname: rawHost,
+        port: Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? Math.round(rawPort) : 3000,
+      });
+
+      let upstream: Response;
+      try {
+        upstream = await fetch(targetUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json, text/plain;q=0.8, */*;q=0.5',
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Connection failed.';
+        return res.status(502).json({
+          error: `Persons endpoint is not available at ${targetUrl} (${detail}). Start your API server or verify Port in Settings.`,
+          url: targetUrl,
+        });
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const rawBody = await upstream.text();
+
+      if (isSpaHtmlShellResponse(contentType, rawBody)) {
+        return res.status(502).json({
+          error: `Persons endpoint is not available at ${targetUrl}. The server returned the web page instead of /api/persons JSON. Start your external API or check Port in Settings.`,
+          url: targetUrl,
+        });
+      }
+
+      if (!upstream.ok) {
+        return res.status(502).json({
+          error: `Persons endpoint at ${targetUrl} returned HTTP ${upstream.status}.`,
+          url: targetUrl,
+        });
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return res.status(502).json({
+          error: `Persons endpoint at ${targetUrl} did not return valid JSON.`,
+          url: targetUrl,
+        });
+      }
+
+      const persons = normalizePersonsPayload(parsed);
+      return res.json({
+        persons,
+        url: targetUrl,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unexpected error calling Persons API.',
+      });
+    }
+  });
+
   app.post('/api/reference-context/fetch', async (req, res) => {
     try {
-      const { month, year, domain, apiConfig } = req.body as {
+      const { month, year, domain, personId, apiConfig } = req.body as {
         month?: number;
         year?: number;
         domain?: string;
-        apiConfig?: {
-          hostname?: string;
-          port?: number;
-          path?: string;
-          queryTemplate?: string;
-        };
+        personId?: string;
+        apiConfig?: Partial<WorkbenchSettings['referenceContextApi']>;
       };
 
       const monthNum = Number(month);
@@ -673,6 +828,8 @@ async function startServer() {
 
       const normalizedDomain =
         typeof domain === 'string' ? domain.trim().toLowerCase() : '';
+      const normalizedPersonId =
+        typeof personId === 'string' ? personId.trim() : '';
 
       const saved = readLocalConfigFile().config.referenceContextApi;
       const rawHost = (apiConfig?.hostname ?? saved.hostname ?? 'localhost').trim();
@@ -683,6 +840,11 @@ async function startServer() {
         saved.queryTemplate ??
         'date={month}/{year}&variant=compact'
       ).trim();
+      const variant =
+        apiConfig?.variant === 'baseline' ||
+        (!apiConfig?.variant && saved.variant === 'baseline')
+          ? 'baseline'
+          : 'compact';
 
       if (!rawHost) {
         return res.status(400).json({
@@ -690,39 +852,22 @@ async function startServer() {
         });
       }
 
-      const hasScheme = /^https?:\/\//i.test(rawHost);
-      const baseHost = hasScheme ? rawHost.replace(/\/+$/, '') : `http://${rawHost}`;
-      const urlObj = new URL(baseHost);
-      if (!urlObj.port && Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535) {
-        urlObj.port = String(Math.round(rawPort));
-      }
-      const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-      urlObj.pathname = normalizedPath;
-
-      let renderedQuery = rawQuery
-        .replace(/^\?/, '')
-        .replace(/\{month\}/gi, String(monthNum))
-        .replace(/\{year\}/gi, String(yearNum));
-
-      if (normalizedDomain) {
-        if (/\{domain\}/i.test(renderedQuery)) {
-          renderedQuery = renderedQuery.replace(
-            /\{domain\}/gi,
-            encodeURIComponent(normalizedDomain),
-          );
-        } else if (!/(?:^|&)domain=/i.test(renderedQuery)) {
-          renderedQuery = renderedQuery
-            ? `${renderedQuery}&domain=${encodeURIComponent(normalizedDomain)}`
-            : `domain=${encodeURIComponent(normalizedDomain)}`;
-        }
-      } else {
-        renderedQuery = renderedQuery
-          .replace(/&?domain=\{domain\}/gi, '')
-          .replace(/^&+/, '');
-      }
-
-      urlObj.search = renderedQuery ? `?${renderedQuery}` : '';
-      const targetUrl = urlObj.toString();
+      const targetUrl = buildReferenceContextUrl(
+        {
+          hostname: rawHost,
+          port:
+            Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535
+              ? Math.round(rawPort)
+              : 3000,
+          path: rawPath,
+          queryTemplate: rawQuery,
+          variant,
+        },
+        monthNum,
+        yearNum,
+        normalizedDomain,
+        normalizedPersonId,
+      );
 
       let upstream: Response;
       try {
@@ -744,15 +889,7 @@ async function startServer() {
       const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
       const rawBody = await upstream.text();
 
-      // Detect hitting Vite / Express SPA HTML fallback (e.g., localhost:3000 when external API is not running)
-      const looksLikeSpaShell =
-        contentType.includes('text/html') &&
-        (rawBody.includes('<div id="root"') ||
-          rawBody.includes('/src/main.tsx') ||
-          rawBody.includes("<title>What's up") ||
-          rawBody.includes('<title>Personal Assistant'));
-
-      if (looksLikeSpaShell) {
+      if (isSpaHtmlShellResponse(contentType, rawBody)) {
         return res.status(502).json({
           error: `Reference Context REST endpoint is not available at ${targetUrl}. The server returned the workbench web page instead of /api/content plain text. Please start your external Reference Context API or update Hostname & Port in Settings.`,
           url: targetUrl,
@@ -766,29 +903,14 @@ async function startServer() {
         });
       }
 
-      let plainText = rawBody;
-      if (contentType.includes('application/json')) {
-        try {
-          const parsed = JSON.parse(rawBody) as unknown;
-          if (typeof parsed === 'string') {
-            plainText = parsed;
-          } else if (parsed && typeof parsed === 'object') {
-            const obj = parsed as Record<string, unknown>;
-            if (typeof obj.content === 'string') plainText = obj.content;
-            else if (typeof obj.text === 'string') plainText = obj.text;
-            else if (typeof obj.data === 'string') plainText = obj.data;
-            else plainText = JSON.stringify(parsed, null, 2);
-          }
-        } catch {
-          plainText = rawBody;
-        }
-      }
+      const plainText = extractPlainTextResponse(contentType, rawBody);
 
       return res.json({
         text: plainText,
         url: targetUrl,
         fetchedAt: new Date().toISOString(),
         domain: normalizedDomain || undefined,
+        personId: normalizedPersonId || undefined,
       });
     } catch (err) {
       return res.status(500).json({

@@ -4,11 +4,13 @@ import {
   Copy,
   Home,
   Lock,
+  LogOut,
   PanelLeft,
   PanelRight,
   Settings,
   ShieldAlert,
   Upload,
+  UserRound,
   Volume2,
   VolumeX,
   X,
@@ -31,6 +33,7 @@ import {
   type ThreadMetadataPatch,
 } from './components/WorkbenchPage';
 import { ProductionCards3D } from './components/production/ProductionCards3D';
+import { ProductionLoginView } from './components/production/ProductionLoginView';
 import { ProductionReportsMenu } from './components/production/ProductionReportsMenu';
 import { ProductionSettingsModal } from './components/production/ProductionSettingsModal';
 import { ProductionStage1Three } from './components/production/ProductionStage1Three';
@@ -47,6 +50,7 @@ import type {
   ItemOutcomeFeedback,
   LlmContextLogEntry,
   LlmContextTelemetry,
+  PersonProfile,
   PromptDomain,
   PublicAdapterId,
   RatedThreadRecord,
@@ -61,7 +65,10 @@ import {
 } from './utils/dateFeedback';
 import {
   DEFAULT_SETTINGS,
-  PROD_RATED_THREADS_KEY,
+  PROD_ACTIVE_PERSON_SESSION_KEY,
+  PROD_LAST_PERSON_ID_KEY,
+  getProdRatedThreadsStorageKey,
+  getSyncedReportsStorageKey,
   loadRatedThreads,
   loadScope,
   loadSettings,
@@ -144,8 +151,58 @@ function buildExchangesFromTurns(threadTurns: ConversationTurn[]): ThreadHtmlExc
   return grouped;
 }
 
+function readSessionProdPerson(): PersonProfile | null {
+  if (!IS_PRODUCTION_APP || typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PROD_ACTIVE_PERSON_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof (parsed as PersonProfile).id === 'string' &&
+      (parsed as PersonProfile).id.trim()
+    ) {
+      const id = (parsed as PersonProfile).id.trim();
+      const rawAlias = (parsed as PersonProfile).alias;
+      const alias =
+        typeof rawAlias === 'string' && rawAlias.trim() ? rawAlias.trim() : id;
+      return { id, alias };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function readSyncedReportsMap(
+  isProductionApp: boolean,
+  personId?: string,
+): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(
+      getSyncedReportsStorageKey(isProductionApp, personId),
+    );
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, boolean>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
 export default function App() {
   const isProductionApp = IS_PRODUCTION_APP;
+  const [activeProdPerson, setActiveProdPerson] = useState<PersonProfile | null>(() =>
+    readSessionProdPerson(),
+  );
+  const activeProdPersonRef = useRef<PersonProfile | null>(activeProdPerson);
+  activeProdPersonRef.current = activeProdPerson;
+  const activeProdPersonId = isProductionApp ? activeProdPerson?.id?.trim() || '' : '';
+
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [activeReportExchangeId, setActiveReportExchangeId] = useState<string | null>(null);
   const [scope, setScope] = useState<ConversationScope>(() =>
@@ -153,12 +210,22 @@ export default function App() {
   );
   const [settings, setSettings] = useState<WorkbenchSettings>(() => loadSettings());
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
-  const [ratedThreads, setRatedThreads] = useState<RatedThreadRecord[]>(() =>
-    loadRatedThreads(IS_PRODUCTION_APP ? PROD_RATED_THREADS_KEY : undefined).map((rec) => ({
+  const [ratedThreads, setRatedThreads] = useState<RatedThreadRecord[]>(() => {
+    if (IS_PRODUCTION_APP) {
+      const initialPerson = readSessionProdPerson();
+      if (!initialPerson?.id) return [];
+      return loadRatedThreads(getProdRatedThreadsStorageKey(initialPerson.id)).map(
+        (rec) => ({
+          ...rec,
+          isFinalized: true,
+        }),
+      );
+    }
+    return loadRatedThreads().map((rec) => ({
       ...rec,
       isFinalized: true,
-    })),
-  );
+    }));
+  });
   const activePromptDomain = settings.promptBuilder.activeDomain;
   const [isSending, setIsSending] = useState(false);
   const [configFileInfo, setConfigFileInfo] = useState<{
@@ -209,26 +276,25 @@ export default function App() {
   const [syncingReportIds, setSyncingReportIds] = useState<Record<string, boolean>>({});
   const [unsyncingReportIds, setUnsyncingReportIds] = useState<Record<string, boolean>>({});
   const [syncedReportIds, setSyncedReportIds] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = window.localStorage.getItem('pa_workbench_synced_reports_v1');
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, boolean>;
-      }
-    } catch {
-      // Ignore storage errors
+    if (IS_PRODUCTION_APP) {
+      const initialPerson = readSessionProdPerson();
+      if (!initialPerson?.id) return {};
+      return readSyncedReportsMap(true, initialPerson.id);
     }
-    return {};
+    return readSyncedReportsMap(false);
   });
 
   useEffect(() => {
+    if (isProductionApp && !activeProdPersonId) return;
     try {
-      window.localStorage.setItem('pa_workbench_synced_reports_v1', JSON.stringify(syncedReportIds));
+      window.localStorage.setItem(
+        getSyncedReportsStorageKey(isProductionApp, activeProdPersonId),
+        JSON.stringify(syncedReportIds),
+      );
     } catch {
       // Ignore storage errors
     }
-  }, [syncedReportIds]);
+  }, [activeProdPersonId, isProductionApp, syncedReportIds]);
   const [leftRailWidth, setLeftRailWidth] = useState<number>(() => {
     const raw = Number(window.localStorage.getItem('pa_left_rail_width'));
     return Number.isFinite(raw) && raw >= 168 && raw <= 380 ? raw : 224;
@@ -324,21 +390,28 @@ export default function App() {
   const speech = useSpeechIO(settings.voice);
 
   const reloadReportsFromDisk = useCallback(
-    async (dirOverride?: string) => {
+    async (dirOverride?: string, personIdOverride?: string) => {
+      const effectivePersonId = isProductionApp
+        ? (personIdOverride ?? activeProdPersonRef.current?.id ?? '').trim()
+        : '';
+      if (isProductionApp && !effectivePersonId) {
+        reportsHydratedRef.current = true;
+        return;
+      }
       try {
         const effectiveProdDir =
           dirOverride !== undefined
             ? dirOverride
             : settingsRef.current.prodReportsDir;
-        const query = isProductionApp
-          ? `?mode=production${
-              effectiveProdDir
-                ? `&dir=${encodeURIComponent(effectiveProdDir)}`
-                : ''
-            }`
-          : dirOverride
-            ? `?dir=${encodeURIComponent(dirOverride)}`
-            : '';
+        let query = '';
+        if (isProductionApp) {
+          const params = new URLSearchParams({ mode: 'production' });
+          if (effectiveProdDir) params.set('dir', effectiveProdDir);
+          if (effectivePersonId) params.set('personId', effectivePersonId);
+          query = `?${params.toString()}`;
+        } else if (dirOverride) {
+          query = `?dir=${encodeURIComponent(dirOverride)}`;
+        }
         const res = await fetch(`/api/reports${query}`);
         if (!res.ok) return;
         const data = (await res.json()) as {
@@ -351,8 +424,9 @@ export default function App() {
         }
         if (Array.isArray(data.reports)) {
           const diskReports = data.reports.map((rec) => ({ ...rec, isFinalized: true }));
-          const isExplicitFolderReload = dirOverride !== undefined;
-          if ((isProductionApp && !reportsHydratedRef.current) || isExplicitFolderReload) {
+          const isExplicitReload =
+            dirOverride !== undefined || personIdOverride !== undefined;
+          if ((isProductionApp && !reportsHydratedRef.current) || isExplicitReload) {
             setRatedThreads(
               [...diskReports].sort(
                 (a, b) => Date.parse(b.ratedAt || '') - Date.parse(a.ratedAt || ''),
@@ -377,6 +451,7 @@ export default function App() {
                       ...(isProductionApp
                         ? {
                             mode: 'production',
+                            personId: effectivePersonId,
                             ...(effectiveProdDir ? { reportsDir: effectiveProdDir } : {}),
                           }
                         : { reportsDir: data.reportsDir || dirOverride }),
@@ -408,6 +483,10 @@ export default function App() {
   const syncReportToDisk = useCallback(
     async (record: RatedThreadRecord, explicitHtml?: string, dirOverride?: string) => {
       if (record.isExternalFile) return;
+      const effectivePersonId = isProductionApp
+        ? (activeProdPersonRef.current?.id ?? '').trim()
+        : '';
+      if (isProductionApp && !effectivePersonId) return;
       try {
         const query = isProductionApp ? '?mode=production' : '';
         const prodDir = (settingsRef.current.prodReportsDir || '').trim();
@@ -421,6 +500,7 @@ export default function App() {
             ...(isProductionApp
               ? {
                   mode: 'production',
+                  personId: effectivePersonId,
                   ...(prodDir ? { reportsDir: prodDir } : {}),
                 }
               : { reportsDir: devDir }),
@@ -599,9 +679,14 @@ export default function App() {
       }));
     } finally {
       configHydratedRef.current = true;
-      await reloadReportsFromDisk(
-        (isProductionApp ? loadedProdReportsDir : loadedReportsDir) || undefined,
-      );
+      if (!isProductionApp || activeProdPersonRef.current?.id) {
+        await reloadReportsFromDisk(
+          (isProductionApp ? loadedProdReportsDir : loadedReportsDir) || undefined,
+          isProductionApp ? activeProdPersonRef.current?.id : undefined,
+        );
+      } else {
+        reportsHydratedRef.current = true;
+      }
     }
   }, [isProductionApp, reloadReportsFromDisk]);
 
@@ -634,19 +719,105 @@ export default function App() {
   }, [settings, persistSettingsToFile]);
 
   useEffect(() => {
-    saveConversation(turns);
-  }, [turns]);
+    if (!isProductionApp) {
+      saveConversation(turns);
+    }
+  }, [isProductionApp, turns]);
 
   useEffect(() => {
+    if (isProductionApp && !activeProdPersonId) return;
     saveRatedThreads(
       ratedThreads,
-      isProductionApp ? PROD_RATED_THREADS_KEY : undefined,
+      isProductionApp
+        ? getProdRatedThreadsStorageKey(activeProdPersonId)
+        : undefined,
     );
-  }, [ratedThreads, isProductionApp]);
+  }, [activeProdPersonId, ratedThreads, isProductionApp]);
 
   useEffect(() => {
     saveScope(scope);
   }, [scope]);
+
+  const handleLoginProductionPerson = useCallback(
+    (person: PersonProfile) => {
+      const normalized: PersonProfile = {
+        id: person.id.trim(),
+        alias: (person.alias || person.id).trim(),
+        ...(person.username ? { username: person.username } : {}),
+      };
+      try {
+        window.sessionStorage.setItem(
+          PROD_ACTIVE_PERSON_SESSION_KEY,
+          JSON.stringify(normalized),
+        );
+        window.localStorage.setItem(PROD_LAST_PERSON_ID_KEY, normalized.id);
+      } catch {
+        // Ignore storage errors
+      }
+      if (activeRequestAbortRef.current) {
+        activeRequestAbortRef.current.controller.abort();
+        activeRequestAbortRef.current = null;
+        setIsSending(false);
+      }
+      speech.stopSpeaking();
+      activeProdPersonRef.current = normalized;
+      setActiveProdPerson(normalized);
+      setIsSettingsOpen(false);
+      setActiveReportExchangeId(null);
+      setIsProdReportsMenuOpen(false);
+      setIsContextRailOpen(false);
+      setMonthSwitchError(null);
+      setTurns([]);
+      setSyncedReportIds(readSyncedReportsMap(true, normalized.id));
+      const cached = loadRatedThreads(getProdRatedThreadsStorageKey(normalized.id)).map(
+        (rec) => ({
+          ...rec,
+          isFinalized: true,
+        }),
+      );
+      setRatedThreads(cached);
+      reportsHydratedRef.current = false;
+      void reloadReportsFromDisk(
+        settingsRef.current.prodReportsDir || undefined,
+        normalized.id,
+      );
+    },
+    [reloadReportsFromDisk, speech],
+  );
+
+  const handleSwitchProductionUser = useCallback(() => {
+    if (activeRequestAbortRef.current) {
+      activeRequestAbortRef.current.controller.abort();
+      activeRequestAbortRef.current = null;
+      setIsSending(false);
+    }
+    speech.stopSpeaking();
+    stopBucketAmbientMusic();
+    try {
+      window.sessionStorage.removeItem(PROD_ACTIVE_PERSON_SESSION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    activeProdPersonRef.current = null;
+    setActiveProdPerson(null);
+    setTurns([]);
+    setRatedThreads([]);
+    setSyncedReportIds({});
+    setIsProdReportsMenuOpen(false);
+    setIsContextRailOpen(false);
+    setIsSettingsOpen(false);
+    setActiveReportExchangeId(null);
+    setMonthSwitchError(null);
+    setProdReportsDirDisplay(
+      configFileInfo.productionReportsDir ||
+        configFileInfo.defaultProductionReportsDir ||
+        '',
+    );
+  }, [
+    configFileInfo.defaultProductionReportsDir,
+    configFileInfo.productionReportsDir,
+    speech,
+  ]);
 
   const handleApplyFetchedContext = useCallback(
     async ({
@@ -854,15 +1025,17 @@ export default function App() {
           ? []
           : previous,
       );
-      const query = isProductionApp
-        ? `?mode=production${
-            settings.prodReportsDir
-              ? `&dir=${encodeURIComponent(settings.prodReportsDir)}`
-              : ''
-          }`
-        : settings.reportsDir
-          ? `?dir=${encodeURIComponent(settings.reportsDir)}`
-          : '';
+      let query = '';
+      if (isProductionApp) {
+        const params = new URLSearchParams({ mode: 'production' });
+        if (settings.prodReportsDir) params.set('dir', settings.prodReportsDir);
+        if (activeProdPersonRef.current?.id) {
+          params.set('personId', activeProdPersonRef.current.id);
+        }
+        query = `?${params.toString()}`;
+      } else if (settings.reportsDir) {
+        query = `?dir=${encodeURIComponent(settings.reportsDir)}`;
+      }
       void fetch(`/api/reports/${encodeURIComponent(recordId)}${query}`, {
         method: 'DELETE',
       }).catch(() => undefined);
@@ -913,6 +1086,9 @@ export default function App() {
           body: JSON.stringify({
             reportIds: Array.from(idSet),
             mode: isProductionApp ? 'production' : 'dev',
+            ...(isProductionApp && activeProdPersonRef.current?.id
+              ? { personId: activeProdPersonRef.current.id }
+              : {}),
             reportsDir: isProductionApp
               ? settingsRef.current.prodReportsDir
               : settingsRef.current.reportsDir,
@@ -1039,6 +1215,9 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             mode: isProductionApp ? 'production' : 'dev',
+            ...(isProductionApp && activeProdPersonRef.current?.id
+              ? { personId: activeProdPersonRef.current.id }
+              : {}),
             reportsDir: isProductionApp
               ? settingsRef.current.prodReportsDir
               : settingsRef.current.reportsDir,
@@ -1239,6 +1418,9 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             mode: isProductionApp ? 'production' : 'dev',
+            ...(isProductionApp && activeProdPersonRef.current?.id
+              ? { personId: activeProdPersonRef.current.id }
+              : {}),
             reportsDir: isProductionApp
               ? settingsRef.current.prodReportsDir
               : settingsRef.current.reportsDir,
@@ -1645,6 +1827,9 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               mode: 'production',
+              ...(activeProdPersonRef.current?.id
+                ? { personId: activeProdPersonRef.current.id }
+                : {}),
               ...(prodDir ? { reportsDir: prodDir } : {}),
               itemFeedback: nextStore,
             }),
@@ -2835,6 +3020,7 @@ export default function App() {
           month: targetMonthNum,
           year: targetYearNum,
           domain: domainQuery,
+          personId: isProductionApp ? activeProdPersonRef.current?.id : undefined,
           apiConfig: settingsRef.current.referenceContextApi,
           signal: abortController.signal,
         });
@@ -3082,98 +3268,126 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="relative z-10 flex-1 flex flex-col min-w-0 min-h-0">
         {isProductionApp ? (
-          /* Minimal Production Header: Left Reports Toggle + Right Watch Out Toggle / Home Settings Icon */
-          <header className="pa-glass-chrome relative h-14 shrink-0 px-4 sm:px-6 border-b flex items-center justify-between gap-4 transition-colors">
-            <div className="flex items-center gap-2 shrink-0">
-              {turns.length === 0 && !isReportRunning && (
-                <button
-                  type="button"
-                  data-prod-reports-toggle="true"
-                  onClick={() => setIsProdReportsMenuOpen((prev) => !prev)}
-                  aria-expanded={isProdReportsMenuOpen}
-                  aria-pressed={isProdReportsMenuOpen}
-                  aria-label={isProdReportsMenuOpen ? 'Hide Reports slider' : 'Show Reports slider'}
-                  title={
-                    isProdReportsMenuOpen
-                      ? `Hide Reports (${prodReportsDirDisplay})`
-                      : `Show Reports (${prodReportsDirDisplay})`
-                  }
-                  className={`pa-glass-pill inline-flex p-1.5 rounded-xl transition-all shrink-0 cursor-pointer ${
-                    isProdDarkTheme
-                      ? isProdReportsMenuOpen
-                        ? '!border-sky-400/75 text-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.28)]'
-                        : 'text-sky-300 hover:brightness-115'
-                      : isProdReportsMenuOpen
-                        ? '!border-sky-400 text-sky-700 shadow-[0_0_14px_rgba(14,165,233,0.22)]'
-                        : 'text-sky-600 hover:brightness-105'
-                  }`}
-                >
-                  <PanelLeft className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {hasReportForRightPane && (
-                <button
-                  type="button"
-                  onClick={() => setIsContextRailOpen((prev) => !prev)}
-                  aria-label={isContextRailVisible ? 'Hide Watch Out Timeline' : 'Show Watch Out Timeline'}
-                  aria-pressed={isContextRailVisible}
-                  className={`pa-glass-pill inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-                    isProdDarkTheme
-                      ? isContextRailVisible
-                        ? '!border-amber-400/75 text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.24)]'
-                        : 'text-slate-100 hover:brightness-115'
-                      : isContextRailVisible
-                        ? '!border-amber-400 text-amber-800 shadow-[0_0_14px_rgba(245,158,11,0.22)]'
-                        : 'text-slate-800 hover:brightness-105'
-                  }`}
-                >
-                  <ShieldAlert
-                    className={`w-4 h-4 shrink-0 ${
-                      isProdDarkTheme ? 'text-amber-400' : 'text-amber-600'
+          activeProdPerson ? (
+            /* Minimal Production Header: Left Reports Toggle + Right User Switcher, Watch Out Toggle & Settings Icon */
+            <header className="pa-glass-chrome relative h-14 shrink-0 px-4 sm:px-6 border-b flex items-center justify-between gap-4 transition-colors">
+              <div className="flex items-center gap-2 shrink-0">
+                {turns.length === 0 && !isReportRunning && (
+                  <button
+                    type="button"
+                    data-prod-reports-toggle="true"
+                    onClick={() => setIsProdReportsMenuOpen((prev) => !prev)}
+                    aria-expanded={isProdReportsMenuOpen}
+                    aria-pressed={isProdReportsMenuOpen}
+                    aria-label={isProdReportsMenuOpen ? 'Hide Reports slider' : 'Show Reports slider'}
+                    title={
+                      isProdReportsMenuOpen
+                        ? `Hide Reports (${prodReportsDirDisplay})`
+                        : `Show Reports (${prodReportsDirDisplay})`
+                    }
+                    className={`pa-glass-pill inline-flex p-1.5 rounded-xl transition-all shrink-0 cursor-pointer ${
+                      isProdDarkTheme
+                        ? isProdReportsMenuOpen
+                          ? '!border-sky-400/75 text-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.28)]'
+                          : 'text-sky-300 hover:brightness-115'
+                        : isProdReportsMenuOpen
+                          ? '!border-sky-400 text-sky-700 shadow-[0_0_14px_rgba(14,165,233,0.22)]'
+                          : 'text-sky-600 hover:brightness-105'
                     }`}
-                  />
-                  <span>Watch Out</span>
-                  {activeCarefulDates.length > 0 && (
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                        isProdDarkTheme
-                          ? 'bg-amber-400/20 text-amber-200'
-                          : 'bg-amber-500/15 text-amber-800'
-                      }`}
-                    >
-                      {activeCarefulDates.length}
-                    </span>
-                  )}
-                </button>
-              )}
+                  >
+                    <PanelLeft className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
 
-              {turns.length === 0 && (
-                <button
-                  type="button"
-                  data-prod-settings-toggle="true"
-                  onClick={() => setIsSettingsOpen((prev) => !prev)}
-                  aria-expanded={isSettingsOpen}
-                  aria-pressed={isSettingsOpen}
-                  aria-label="Settings"
-                  title="Settings"
-                  className={`pa-glass-pill inline-flex p-1.5 rounded-xl transition-all shrink-0 cursor-pointer ${
-                    isProdDarkTheme
-                      ? isSettingsOpen
-                        ? '!border-sky-400/75 text-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.28)]'
-                        : 'text-slate-200 hover:text-sky-300 hover:brightness-115'
-                      : isSettingsOpen
-                        ? '!border-sky-400 text-sky-700 shadow-[0_0_14px_rgba(14,165,233,0.22)]'
-                        : 'text-slate-700 hover:text-sky-600 hover:brightness-105'
-                  }`}
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </header>
+              <div className="flex items-center gap-2 shrink-0 min-w-0">
+                {!isReportRunning && (
+                  <button
+                    type="button"
+                    onClick={handleSwitchProductionUser}
+                    title={`Logged in as ${activeProdPerson.id} (${activeProdPerson.alias}) — click to switch user`}
+                    aria-label={`Switch user (${activeProdPerson.id} ${activeProdPerson.alias})`}
+                    className={`pa-glass-pill inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all max-w-[200px] sm:max-w-[260px] cursor-pointer ${
+                      isProdDarkTheme
+                        ? 'text-slate-100 hover:text-sky-200 hover:brightness-115'
+                        : 'text-slate-800 hover:text-sky-700 hover:brightness-105'
+                    }`}
+                  >
+                    <UserRound
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isProdDarkTheme ? 'text-sky-300' : 'text-sky-600'
+                      }`}
+                    />
+                    <span className="truncate">
+                      {activeProdPerson.alias && activeProdPerson.alias !== activeProdPerson.id
+                        ? `${activeProdPerson.id} (${activeProdPerson.alias})`
+                        : activeProdPerson.id}
+                    </span>
+                    <LogOut className="w-3 h-3 shrink-0 opacity-75" />
+                  </button>
+                )}
+
+                {hasReportForRightPane && (
+                  <button
+                    type="button"
+                    onClick={() => setIsContextRailOpen((prev) => !prev)}
+                    aria-label={isContextRailVisible ? 'Hide Watch Out Timeline' : 'Show Watch Out Timeline'}
+                    aria-pressed={isContextRailVisible}
+                    className={`pa-glass-pill inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                      isProdDarkTheme
+                        ? isContextRailVisible
+                          ? '!border-amber-400/75 text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.24)]'
+                          : 'text-slate-100 hover:brightness-115'
+                        : isContextRailVisible
+                          ? '!border-amber-400 text-amber-800 shadow-[0_0_14px_rgba(245,158,11,0.22)]'
+                          : 'text-slate-800 hover:brightness-105'
+                    }`}
+                  >
+                    <ShieldAlert
+                      className={`w-4 h-4 shrink-0 ${
+                        isProdDarkTheme ? 'text-amber-400' : 'text-amber-600'
+                      }`}
+                    />
+                    <span>Watch Out</span>
+                    {activeCarefulDates.length > 0 && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                          isProdDarkTheme
+                            ? 'bg-amber-400/20 text-amber-200'
+                            : 'bg-amber-500/15 text-amber-800'
+                        }`}
+                      >
+                        {activeCarefulDates.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {turns.length === 0 && (
+                  <button
+                    type="button"
+                    data-prod-settings-toggle="true"
+                    onClick={() => setIsSettingsOpen((prev) => !prev)}
+                    aria-expanded={isSettingsOpen}
+                    aria-pressed={isSettingsOpen}
+                    aria-label="Settings"
+                    title="Settings"
+                    className={`pa-glass-pill inline-flex p-1.5 rounded-xl transition-all shrink-0 cursor-pointer ${
+                      isProdDarkTheme
+                        ? isSettingsOpen
+                          ? '!border-sky-400/75 text-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.28)]'
+                          : 'text-slate-200 hover:text-sky-300 hover:brightness-115'
+                        : isSettingsOpen
+                          ? '!border-sky-400 text-sky-700 shadow-[0_0_14px_rgba(14,165,233,0.22)]'
+                          : 'text-slate-700 hover:text-sky-600 hover:brightness-105'
+                    }`}
+                  >
+                    <Settings className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </header>
+          ) : null
         ) : (
           /* Dev Mode Top Menu Bar */
           <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-900/75 backdrop-blur-xl flex items-center justify-between sm:grid sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2 sm:gap-4">
@@ -3342,7 +3556,14 @@ export default function App() {
         {/* Main Assistant Surface */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {isProductionApp ? (
-            turns.length === 0 ? (
+            !activeProdPerson ? (
+              <ProductionLoginView
+                apiConfig={settings.referenceContextApi}
+                isDarkTheme={isProdDarkTheme}
+                onLogin={handleLoginProductionPerson}
+                onOpenSettings={() => setIsSettingsOpen(true)}
+              />
+            ) : turns.length === 0 ? (
               <ProductionStage1Three
                 activeMonthNum={settings.contextCache.activeMonth ?? new Date().getMonth() + 1}
                 activeYearNum={settings.contextCache.activeYear ?? new Date().getFullYear()}
@@ -3625,6 +3846,7 @@ export default function App() {
           {/* Floating Left-Hand Production Reports Slider */}
           <AnimatePresence>
             {isProductionApp &&
+              Boolean(activeProdPerson) &&
               turns.length === 0 &&
               !isReportRunning &&
               isProdReportsMenuOpen && (
@@ -3695,6 +3917,7 @@ export default function App() {
 
         {/* Bottom Panel Status Bar */}
         {isProductionApp ? (
+          activeProdPerson ? (
           <footer className="pa-glass-chrome h-9 shrink-0 px-4 sm:px-6 border-t flex items-center justify-between gap-3 text-xs transition-colors">
             <div
               className={`flex items-center gap-2.5 min-w-0 ${
@@ -3868,6 +4091,7 @@ export default function App() {
               </span>
             </div>
           </footer>
+          ) : null
         ) : (
           <footer
             style={{ height: bottomBarHeight }}
@@ -4109,11 +4333,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Production Settings Modal (Strictly 3 Items: Reports Folder, Theme, Adapter Tests) */}
+      {/* Production Settings Modal (Reports Folder, Theme, Adapter Tests, Reference URL & Apple Sync) */}
       {isProductionApp && isSettingsOpen && (
         <ProductionSettingsModal
           settings={settings}
-          effectiveReportsDir={prodReportsDirDisplay}
+          activePersonId={activeProdPerson?.id}
+          effectiveReportsDir={
+            prodReportsDirDisplay ||
+            configFileInfo.productionReportsDir ||
+            configFileInfo.defaultProductionReportsDir ||
+            ''
+          }
           defaultReportsDir={
             configFileInfo.defaultProductionReportsDir || prodReportsDirDisplay || ''
           }
@@ -4127,7 +4357,9 @@ export default function App() {
               } else if (targetDir) {
                 setProdReportsDirDisplay(targetDir);
               }
-              void reloadReportsFromDisk(targetDir);
+              if (activeProdPersonRef.current?.id) {
+                void reloadReportsFromDisk(targetDir, activeProdPersonRef.current.id);
+              }
             }
           }}
           onClose={() => setIsSettingsOpen(false)}

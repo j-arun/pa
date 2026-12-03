@@ -180,11 +180,20 @@ export interface ContextCacheConfig {
   lastSyncedAt?: string;
 }
 
+export type ReferenceContextVariant = 'compact' | 'baseline';
+
+export interface PersonProfile {
+  id: string;
+  alias: string;
+  username?: string;
+}
+
 export interface ReferenceContextApiConfig {
   hostname: string;
   port: number;
   path: string;
   queryTemplate: string;
+  variant?: ReferenceContextVariant;
 }
 
 export interface PublicAdapterConfig {

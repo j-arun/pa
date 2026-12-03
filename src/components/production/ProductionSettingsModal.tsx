@@ -16,10 +16,13 @@ import { useEffect, useState } from 'react';
 import type {
   AdapterHealthResult,
   AppleSyncMode,
+  ReferenceContextVariant,
   WorkbenchSettings,
 } from '../../types/workbench';
 import {
+  buildPersonsApiUrl,
   buildReferenceContextUrl,
+  fetchPersonsFromApi,
   fetchReferenceContextFromApi,
 } from '../../utils/referenceContextFetch';
 
@@ -27,6 +30,7 @@ interface ProductionSettingsModalProps {
   settings: WorkbenchSettings;
   effectiveReportsDir: string;
   defaultReportsDir: string;
+  activePersonId?: string;
   onUpdateSettings: (next: WorkbenchSettings, reloadReportsDir?: string | null) => void;
   onClose: () => void;
 }
@@ -35,6 +39,7 @@ export function ProductionSettingsModal({
   settings,
   effectiveReportsDir,
   defaultReportsDir,
+  activePersonId,
   onUpdateSettings,
   onClose,
 }: ProductionSettingsModalProps) {
@@ -54,6 +59,9 @@ export function ProductionSettingsModal({
 
   const [portDraft, setPortDraft] = useState(
     String(settings.referenceContextApi.port || 3000),
+  );
+  const [variantDraft, setVariantDraft] = useState<ReferenceContextVariant>(
+    settings.referenceContextApi.variant === 'baseline' ? 'baseline' : 'compact',
   );
   const [portStatus, setPortStatus] = useState<{
     kind: 'idle' | 'ok' | 'error';
@@ -80,7 +88,10 @@ export function ProductionSettingsModal({
 
   useEffect(() => {
     setPortDraft(String(settings.referenceContextApi.port || 3000));
-  }, [settings.referenceContextApi.port]);
+    setVariantDraft(
+      settings.referenceContextApi.variant === 'baseline' ? 'baseline' : 'compact',
+    );
+  }, [settings.referenceContextApi.port, settings.referenceContextApi.variant]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -108,10 +119,10 @@ export function ProductionSettingsModal({
     setVerifyingFolder(true);
     setFolderStatus({ kind: 'idle', message: '' });
     try {
-      const q = candidate
-        ? `?mode=production&dir=${encodeURIComponent(candidate)}`
-        : '?mode=production';
-      const res = await fetch(`/api/reports${q}`);
+      const params = new URLSearchParams({ mode: 'production' });
+      if (candidate) params.set('dir', candidate);
+      if (activePersonId) params.set('personId', activePersonId);
+      const res = await fetch(`/api/reports?${params.toString()}`);
       const data = (await res.json()) as {
         displayReportsDir?: string;
         reports?: unknown[];
@@ -222,13 +233,16 @@ export function ProductionSettingsModal({
   const previewApiConfig = {
     ...settings.referenceContextApi,
     port: previewPort,
+    variant: variantDraft,
   };
   const resolvedRefUrlPreview = buildReferenceContextUrl(
     previewApiConfig,
     settings.contextCache.activeMonth ?? new Date().getMonth() + 1,
     settings.contextCache.activeYear ?? new Date().getFullYear(),
     'career',
+    activePersonId || '<ID>',
   );
+  const resolvedPersonsUrlPreview = buildPersonsApiUrl(previewApiConfig);
 
   const handleApplyPort = () => {
     const validPort = parseValidPort(portDraft);
@@ -245,11 +259,12 @@ export function ProductionSettingsModal({
       referenceContextApi: {
         ...settings.referenceContextApi,
         port: validPort,
+        variant: variantDraft,
       },
     });
     setPortStatus({
       kind: 'ok',
-      message: `Reference URL port set to ${validPort}.`,
+      message: `API settings saved (port ${validPort}, variant=${variantDraft}).`,
     });
   };
 
@@ -264,19 +279,38 @@ export function ProductionSettingsModal({
     }
     setTestingRefPort(true);
     setPortStatus({ kind: 'idle', message: '' });
+    const testApiConfig = {
+      ...settings.referenceContextApi,
+      port: validPort,
+      variant: variantDraft,
+    };
     try {
+      let testPersonId = (activePersonId || '').trim();
+      let personsCount: number | null = null;
+      const personsRes = await fetchPersonsFromApi({ apiConfig: testApiConfig });
+      personsCount = personsRes.persons.length;
+      if (!testPersonId && personsRes.persons[0]?.id) {
+        testPersonId = personsRes.persons[0].id;
+      }
+
+      if (!testPersonId) {
+        setPortStatus({
+          kind: 'ok',
+          message: `Reachable on port ${validPort} (/api/persons returned ${personsCount} profile${personsCount === 1 ? '' : 's'}).`,
+        });
+        return;
+      }
+
       const result = await fetchReferenceContextFromApi({
         month: settings.contextCache.activeMonth ?? new Date().getMonth() + 1,
         year: settings.contextCache.activeYear ?? new Date().getFullYear(),
         domain: 'career',
-        apiConfig: {
-          ...settings.referenceContextApi,
-          port: validPort,
-        },
+        personId: testPersonId,
+        apiConfig: testApiConfig,
       });
       setPortStatus({
         kind: 'ok',
-        message: `Reachable on port ${validPort} (${result.text.length.toLocaleString()} chars returned).`,
+        message: `Reachable on port ${validPort} (${personsCount} profile${personsCount === 1 ? '' : 's'}, personId=${testPersonId}: ${result.text.length.toLocaleString()} chars).`,
       });
     } catch (err) {
       setPortStatus({
@@ -652,12 +686,37 @@ export function ProductionSettingsModal({
               }}
               placeholder="3000"
               aria-label="Reference URL Port"
-              className={`w-32 rounded-xl border px-3 py-2 text-xs font-mono tabular-nums focus:outline-none ${
+              className={`w-28 rounded-xl border px-3 py-2 text-xs font-mono tabular-nums focus:outline-none ${
                 isDarkTheme
                   ? 'border-white/15 bg-slate-950/65 text-slate-100 placeholder:text-slate-400 focus:border-sky-400'
                   : 'border-sky-200/90 bg-white/85 text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white'
               }`}
             />
+            <select
+              aria-label="Context variant"
+              value={variantDraft}
+              onChange={(e) => {
+                const nextVariant: ReferenceContextVariant =
+                  e.target.value === 'baseline' ? 'baseline' : 'compact';
+                setVariantDraft(nextVariant);
+                onUpdateSettings({
+                  ...settings,
+                  referenceContextApi: {
+                    ...settings.referenceContextApi,
+                    port: parseValidPort(portDraft) ?? settings.referenceContextApi.port ?? 3000,
+                    variant: nextVariant,
+                  },
+                });
+              }}
+              className={`rounded-xl border px-3 py-2 text-xs font-mono focus:outline-none ${
+                isDarkTheme
+                  ? 'border-white/15 bg-slate-950/65 text-slate-100 focus:border-sky-400'
+                  : 'border-sky-200/90 bg-white/85 text-slate-900 focus:border-sky-500 focus:bg-white'
+              }`}
+            >
+              <option value="compact">compact (recommended)</option>
+              <option value="baseline">baseline</option>
+            </select>
             <button
               type="button"
               onClick={handleApplyPort}
@@ -684,13 +743,14 @@ export function ProductionSettingsModal({
             </button>
           </div>
 
-          <p
-            className={`text-[11px] font-mono break-all ${
+          <div
+            className={`text-[11px] font-mono break-all space-y-1 ${
               isDarkTheme ? 'text-slate-300' : 'text-slate-600'
             }`}
           >
-            URL: {resolvedRefUrlPreview}
-          </p>
+            <p>Content URL: {resolvedRefUrlPreview}</p>
+            <p>Persons URL: {resolvedPersonsUrlPreview}</p>
+          </div>
 
               {portStatus.message && (
             <p
