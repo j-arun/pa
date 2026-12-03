@@ -164,10 +164,15 @@ function readSessionProdPerson(): PersonProfile | null {
       (parsed as PersonProfile).id.trim()
     ) {
       const id = (parsed as PersonProfile).id.trim();
+      const rawLabel = (parsed as PersonProfile).label;
       const rawAlias = (parsed as PersonProfile).alias;
+      const label =
+        (typeof rawLabel === 'string' && rawLabel.trim()) ||
+        (typeof rawAlias === 'string' && rawAlias.trim()) ||
+        id;
       const alias =
-        typeof rawAlias === 'string' && rawAlias.trim() ? rawAlias.trim() : id;
-      return { id, alias };
+        typeof rawAlias === 'string' && rawAlias.trim() ? rawAlias.trim() : label;
+      return { id, alias, label };
     }
   } catch {
     // Ignore storage errors
@@ -740,9 +745,13 @@ export default function App() {
 
   const handleLoginProductionPerson = useCallback(
     (person: PersonProfile) => {
+      const id = person.id.trim();
+      const label = (person.label || person.alias || id).trim();
+      const alias = (person.alias || label).trim();
       const normalized: PersonProfile = {
-        id: person.id.trim(),
-        alias: (person.alias || person.id).trim(),
+        id,
+        alias,
+        label,
         ...(person.username ? { username: person.username } : {}),
       };
       try {
@@ -3301,31 +3310,38 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0 min-w-0">
-                {!isReportRunning && (
-                  <button
-                    type="button"
-                    onClick={handleSwitchProductionUser}
-                    title={`Logged in as ${activeProdPerson.id} (${activeProdPerson.alias}) — click to switch user`}
-                    aria-label={`Switch user (${activeProdPerson.id} ${activeProdPerson.alias})`}
-                    className={`pa-glass-pill inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all max-w-[200px] sm:max-w-[260px] cursor-pointer ${
-                      isProdDarkTheme
-                        ? 'text-slate-100 hover:text-sky-200 hover:brightness-115'
-                        : 'text-slate-800 hover:text-sky-700 hover:brightness-105'
-                    }`}
-                  >
-                    <UserRound
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isProdDarkTheme ? 'text-sky-300' : 'text-sky-600'
+                {(() => {
+                  const displayLabel =
+                    (activeProdPerson.label || activeProdPerson.alias || activeProdPerson.id).trim();
+                  return (
+                    <button
+                      type="button"
+                      disabled={isReportRunning}
+                      onClick={() => {
+                        if (!isReportRunning) {
+                          handleSwitchProductionUser();
+                        }
+                      }}
+                      title={`${displayLabel} (ID: ${activeProdPerson.id})${isReportRunning ? '' : ' — click to switch user'}`}
+                      aria-label={`Active profile ${displayLabel} (${activeProdPerson.id})${isReportRunning ? '' : ', click to switch user'}`}
+                      className={`pa-glass-pill inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all max-w-[180px] sm:max-w-[240px] ${
+                        isReportRunning ? 'opacity-80 cursor-default' : 'cursor-pointer'
+                      } ${
+                        isProdDarkTheme
+                          ? 'text-slate-100 hover:text-sky-200 hover:brightness-115'
+                          : 'text-slate-800 hover:text-sky-700 hover:brightness-105'
                       }`}
-                    />
-                    <span className="truncate">
-                      {activeProdPerson.alias && activeProdPerson.alias !== activeProdPerson.id
-                        ? `${activeProdPerson.id} (${activeProdPerson.alias})`
-                        : activeProdPerson.id}
-                    </span>
-                    <LogOut className="w-3 h-3 shrink-0 opacity-75" />
-                  </button>
-                )}
+                    >
+                      <UserRound
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isProdDarkTheme ? 'text-sky-300' : 'text-sky-600'
+                        }`}
+                      />
+                      <span className="truncate">{displayLabel}</span>
+                      {!isReportRunning && <LogOut className="w-3 h-3 shrink-0 opacity-75" />}
+                    </button>
+                  );
+                })()}
 
                 {hasReportForRightPane && (
                   <button

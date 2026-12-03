@@ -185,6 +185,7 @@ export type ReferenceContextVariant = 'compact' | 'baseline';
 export interface PersonProfile {
   id: string;
   alias: string;
+  label?: string;
   username?: string;
 }
 

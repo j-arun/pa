@@ -160,7 +160,7 @@ export function extractPlainTextResponse(contentType: string, rawBody: string): 
 function normalizePersonEntry(entry: unknown, fallbackKey?: string): PersonProfile | null {
   if (typeof entry === 'string') {
     const id = entry.trim();
-    return id ? { id, alias: id } : null;
+    return id ? { id, alias: id, label: id } : null;
   }
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
     return null;
@@ -181,20 +181,26 @@ function normalizePersonEntry(entry: unknown, fallbackKey?: string): PersonProfi
       : '';
   if (!id) return null;
 
-  const rawAlias =
+  const rawLabel =
+    obj.label ??
     obj.alias ??
     obj.displayName ??
     obj.display_name ??
     obj.name ??
     obj.fullName ??
     obj.full_name ??
-    obj.label ??
     obj.username ??
     id;
+  const label =
+    typeof rawLabel === 'string' || typeof rawLabel === 'number'
+      ? String(rawLabel).trim() || id
+      : id;
+
+  const rawAlias = obj.alias ?? label;
   const alias =
     typeof rawAlias === 'string' || typeof rawAlias === 'number'
-      ? String(rawAlias).trim() || id
-      : id;
+      ? String(rawAlias).trim() || label
+      : label;
 
   const rawUsername = obj.username ?? obj.userName ?? obj.user_name;
   const username =
@@ -205,6 +211,7 @@ function normalizePersonEntry(entry: unknown, fallbackKey?: string): PersonProfi
   return {
     id,
     alias,
+    label,
     ...(username ? { username } : {}),
   };
 }

@@ -210,13 +210,16 @@ export function ProductionLoginView({
                 ) : persons.length === 0 ? (
                   <option value="">No profiles available</option>
                 ) : (
-                  persons.map((person) => (
-                    <option key={person.id} value={person.id}>
-                      {person.alias && person.alias !== person.id
-                        ? `${person.id} (${person.alias})`
-                        : person.id}
-                    </option>
-                  ))
+                  persons.map((person) => {
+                    const displayLabel = (person.label || person.alias || '').trim();
+                    return (
+                      <option key={person.id} value={person.id}>
+                        {displayLabel && displayLabel !== person.id
+                          ? `${person.id} (${displayLabel})`
+                          : person.id}
+                      </option>
+                    );
+                  })
                 )}
               </select>
 
