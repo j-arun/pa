@@ -49,6 +49,15 @@ export interface ReportFeedbackStore {
   watchOuts: Record<string, ItemOutcomeFeedback>;
 }
 
+export interface EventCardDecisionChange {
+  previousTitle?: string;
+  previousWhen?: string;
+  previousProbability?: string;
+  previousHow?: string;
+  reason?: string;
+  updatedAt: string;
+}
+
 export interface EventCardItem {
   id: string;
   title: string;
@@ -62,6 +71,10 @@ export interface EventCardItem {
   how?: string;
   icon: EventCardIconType;
   feedback?: ItemOutcomeFeedback;
+  changedDecision?: EventCardDecisionChange;
+  originalCardId?: string;
+  changed?: boolean;
+  changeReason?: string;
 }
 
 export interface CarefulDateItem {
@@ -85,6 +98,9 @@ export interface ConversationTurn {
   threadRating?: ThreadRating;
   threadComment?: string;
   isFinalized?: boolean;
+  isRecalibrated?: boolean;
+  previousAnswer?: string;
+  recalibrationNote?: string;
   itemFeedback?: ReportFeedbackStore;
   systemInstruction?: string;
   cachedContext?: string;

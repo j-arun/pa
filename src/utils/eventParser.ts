@@ -277,6 +277,10 @@ export function normalizeEventCardItem(card: EventCardItem, index = 0): EventCar
   const cleanHow =
     strippedHow ||
     'Practical real-world developments around this milestone unfold through everyday conversations, timing, and personal decisions.';
+  const cleanChangeReason =
+    typeof card.changeReason === 'string' && card.changeReason.trim()
+      ? stripAstrologicalInfo(card.changeReason.trim()) || card.changeReason.trim()
+      : undefined;
 
   return {
     ...card,
@@ -288,6 +292,7 @@ export function normalizeEventCardItem(card: EventCardItem, index = 0): EventCar
     likelihood: cleanProb,
     how: cleanHow,
     summary: cleanHow,
+    ...(cleanChangeReason ? { changeReason: cleanChangeReason } : {}),
   };
 }
 
@@ -1582,6 +1587,20 @@ export function parseResponseEventsAndReport(
             const category = fallbackDomain
               ? inferredDomain.category
               : rawCat || inferredDomain.category;
+            const originalCardId =
+              typeof item.originalCardId === 'string' && item.originalCardId.trim()
+                ? item.originalCardId.trim()
+                : typeof item.originalId === 'string' && item.originalId.trim()
+                  ? item.originalId.trim()
+                  : undefined;
+            const changed =
+              typeof item.changed === 'boolean' ? item.changed : undefined;
+            const changeReason =
+              typeof item.changeReason === 'string' && item.changeReason.trim()
+                ? cleanLineKeepText(item.changeReason.trim())
+                : typeof item.reason === 'string' && item.reason.trim()
+                  ? cleanLineKeepText(item.reason.trim())
+                  : undefined;
             return {
               id: `evt-${idx + 1}`,
               title,
@@ -1599,6 +1618,9 @@ export function parseResponseEventsAndReport(
                 idx,
                 fallbackDomain,
               ),
+              ...(originalCardId ? { originalCardId } : {}),
+              ...(changed !== undefined ? { changed } : {}),
+              ...(changeReason ? { changeReason } : {}),
             };
           });
 
@@ -1632,6 +1654,9 @@ export function parseResponseEventsAndReport(
         likelihood: probVal,
         how: howVal,
         summary: howVal,
+        ...(jsonMatch?.originalCardId ? { originalCardId: jsonMatch.originalCardId } : {}),
+        ...(jsonMatch?.changed !== undefined ? { changed: jsonMatch.changed } : {}),
+        ...(jsonMatch?.changeReason ? { changeReason: jsonMatch.changeReason } : {}),
       };
     });
   } else if (jsonEvents.length > 0) {

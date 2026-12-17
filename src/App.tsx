@@ -83,6 +83,7 @@ import {
   getDomainQueryValue,
   getMonthNameFromNumber,
   getMonthNumberFromName,
+  getPromptDomainShortLabel,
   hasCustomPromptTemplates,
 } from './utils/promptTemplates';
 import {
@@ -233,6 +234,8 @@ export default function App() {
   });
   const activePromptDomain = settings.promptBuilder.activeDomain;
   const [isSending, setIsSending] = useState(false);
+  const [isRecalibrating, setIsRecalibrating] = useState(false);
+  const [recalibrateError, setRecalibrateError] = useState<string | null>(null);
   const [configFileInfo, setConfigFileInfo] = useState<{
     filePath: string;
     platform: string;
@@ -266,6 +269,7 @@ export default function App() {
     exchangeId: string;
     controller: AbortController;
   } | null>(null);
+  const recalibrateAbortRef = useRef<AbortController | null>(null);
   const [replyToast, setReplyToast] = useState<{
     title: string;
     preview: string;
@@ -915,6 +919,12 @@ export default function App() {
 
   const handleStartNewThread = useCallback(() => {
     setMonthSwitchError(null);
+    setRecalibrateError(null);
+    if (recalibrateAbortRef.current) {
+      recalibrateAbortRef.current.abort();
+      recalibrateAbortRef.current = null;
+      setIsRecalibrating(false);
+    }
     if (activeRequestAbortRef.current) {
       activeRequestAbortRef.current.controller.abort();
       activeRequestAbortRef.current = null;
@@ -989,6 +999,12 @@ export default function App() {
     (record: RatedThreadRecord) => {
       speech.stopSpeaking();
       setMonthSwitchError(null);
+      setRecalibrateError(null);
+      if (recalibrateAbortRef.current) {
+        recalibrateAbortRef.current.abort();
+        recalibrateAbortRef.current = null;
+        setIsRecalibrating(false);
+      }
       if (activeRequestAbortRef.current) {
         activeRequestAbortRef.current.controller.abort();
         activeRequestAbortRef.current = null;
@@ -2274,16 +2290,17 @@ export default function App() {
         : null);
 
     const extractCardsForReply = (replyTurn: ConversationTurn): EventCardItem[] => {
-      const parsedFromReport = parseResponseEventsAndReport(
-        replyTurn.content,
-        latestUserTurn?.promptDomain ?? rootUserTurn?.promptDomain,
-      ).events;
-      const raw =
-        parsedFromReport.length > 0
-          ? parsedFromReport
-          : Array.isArray(replyTurn.eventCards)
-            ? replyTurn.eventCards
-            : [];
+      const storedCards = Array.isArray(replyTurn.eventCards) ? replyTurn.eventCards : [];
+      const preserveStoredRecalibrated =
+        Boolean(replyTurn.isRecalibrated) ||
+        storedCards.some((c) => Boolean(c.changedDecision));
+      const parsedFromReport = preserveStoredRecalibrated
+        ? []
+        : parseResponseEventsAndReport(
+            replyTurn.content,
+            latestUserTurn?.promptDomain ?? rootUserTurn?.promptDomain,
+          ).events;
+      const raw = parsedFromReport.length > 0 ? parsedFromReport : storedCards;
       return raw
         .map((evt, idx) => normalizeEventCardItem(evt, idx))
         .map((evt) => {
@@ -2336,27 +2353,37 @@ export default function App() {
     }
 
     const isWaitingForReply =
-      isSending && Boolean(latestUserTurn) && !latestReplyTurn && !latestErrorTurn;
+      isRecalibrating ||
+      (isSending && Boolean(latestUserTurn) && !latestReplyTurn && !latestErrorTurn);
 
     const errorDetail =
-      !isWaitingForReply && latestErrorTurn && !latestReplyTurn
+      recalibrateError ??
+      (!isWaitingForReply && latestErrorTurn && !latestReplyTurn
         ? [
             [latestErrorTurn.adapterId, latestErrorTurn.model].filter(Boolean).join(' · '),
             formatProviderErrorDetail(latestErrorTurn.content),
           ]
             .filter(Boolean)
             .join(': ')
-        : null;
+        : null);
 
     return {
       latestUserTurn,
       latestReplyTurn,
       cards,
       readOutSections,
+      previousAnswerText: latestReplyTurn?.previousAnswer,
+      recalibrationNote: latestReplyTurn?.recalibrationNote,
       isWaitingForReply,
       errorDetail,
     };
-  }, [activeProductionFeedbackStore, isSending, turns]);
+  }, [
+    activeProductionFeedbackStore,
+    isRecalibrating,
+    isSending,
+    recalibrateError,
+    turns,
+  ]);
 
   const activeCarefulPeriodLabel = useMemo(() => {
     const sourceTurns = activeReportRecord?.turns ?? turns;
@@ -2829,6 +2856,22 @@ export default function App() {
   };
 
   const handleCancelRequest = useCallback(() => {
+    if (recalibrateAbortRef.current) {
+      recalibrateAbortRef.current.abort();
+      recalibrateAbortRef.current = null;
+      setIsRecalibrating(false);
+      setRecalibrateError(null);
+      setTelemetry((prev) => ({
+        ...prev,
+        phase: 'Idle',
+        isThinking: false,
+        startedAtMs: undefined,
+        lastError: '',
+      }));
+      pushContextLog('info', 'Feedback re-inference cancelled by user');
+      return;
+    }
+
     const active = activeRequestAbortRef.current;
     if (!active) {
       setIsSending(false);
@@ -2851,6 +2894,469 @@ export default function App() {
     }));
     pushContextLog('info', 'Request cancelled by user');
   }, [pushContextLog]);
+
+  const handleResubmitWithFeedback = useCallback(async (additionalContext?: string) => {
+    const rootUserTurn = turns.find((t) => t.role === 'user');
+    const latestReplyTurn = productionStageData.latestReplyTurn;
+    const currentCards = productionStageData.cards;
+    const ratedCards = currentCards.filter((c) => Boolean(c.feedback));
+    const unratedCards = currentCards.filter((c) => !c.feedback);
+
+    if (!rootUserTurn || !latestReplyTurn || ratedCards.length === 0) {
+      return;
+    }
+
+    const trimmedAdditional = (additionalContext || '').trim();
+    const targetPublicAdapter: PublicAdapterId =
+      latestReplyTurn.adapterId === 'fable'
+        ? 'fable'
+        : latestReplyTurn.adapterId === 'gemini'
+          ? 'gemini'
+          : rootUserTurn.adapterId === 'fable'
+            ? 'fable'
+            : 'gemini';
+    const targetModel = settingsRef.current.publicLlm.adapters[targetPublicAdapter].model;
+    const effectiveDomain: PromptDomain = rootUserTurn.promptDomain ?? activePromptDomain;
+    const targetCachedContext = (
+      rootUserTurn.cachedContext || settingsRef.current.contextCache.publicText
+    ).trim();
+
+    const baseSystemInstruction =
+      settingsRef.current.publicLlm.adapters[targetPublicAdapter].systemInstruction.trim();
+    const targetSystemInstruction = [
+      baseSystemInstruction,
+      buildEventExtractionSystemDirective(effectiveDomain),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const ratedWatchOuts = activeCarefulDates.filter((d) => Boolean(d.feedback));
+
+    const ratedSummaryText = ratedCards
+      .map((card, idx) => {
+        const outcomeLabel = card.feedback
+          ? card.feedback.outcome.toUpperCase()
+          : 'UNKNOWN';
+        const noteText = card.feedback?.note?.trim()
+          ? ` | User Note: "${card.feedback.note.trim()}"`
+          : '';
+        return `${idx + 1}. [RATED OUTCOME: ${outcomeLabel}${noteText}] Title: "${card.title}" | Originally Predicted When: "${card.when || card.dateRange || card.timeframe || 'Unspecified'}" | Originally Predicted Probability: "${card.probability || card.likelihood || 'Unspecified'}" | Original Explanation: "${card.how || card.summary}"`;
+      })
+      .join('\n');
+
+    const watchOutSummaryText =
+      ratedWatchOuts.length > 0
+        ? `\n\nObserved Feedback on Watch-Out Caution Dates:\n${ratedWatchOuts
+            .map((item, idx) => {
+              const outcomeLabel = item.feedback
+                ? item.feedback.outcome.toUpperCase()
+                : 'UNKNOWN';
+              const noteText = item.feedback?.note?.trim()
+                ? ` | User Note: "${item.feedback.note.trim()}"`
+                : '';
+              return `${idx + 1}. [${outcomeLabel}${noteText}] Date: "${item.date}" | Note: "${item.note}"`;
+            })
+            .join('\n')}`
+        : '';
+
+    const additionalDevelopmentsSection = trimmedAdditional
+      ? `\n\nAdditional Real-World Developments Shared by User (NOT covered on original cards — incorporate this strongly):\n"${trimmedAdditional}"`
+      : '';
+
+    const remainingSummaryText =
+      unratedCards.length > 0
+        ? unratedCards
+            .map(
+              (card, idx) =>
+                `${idx + 1}. originalCardId="${card.id}" | Title: "${card.title}" | Original When: "${card.when || card.dateRange || card.timeframe || 'Unspecified'}" | Original Probability: "${card.probability || card.likelihood || 'Unspecified'}" | Original How: "${card.how || card.summary}"`,
+            )
+            .join('\n')
+        : '(All prior cards were already rated; provide any updated near-term outlook cards for the remaining timeframe.)';
+
+    const recalibrationMessage = [
+      'FEEDBACK RE-INFERENCE & CALIBRATION REQUEST:',
+      'The user has tracked real-world outcomes on the cards listed under "Observed Real-World Outcomes" below.',
+      'Re-infer and recalibrate the remaining/unrated predictions using BOTH the original reference context/history, what actually happened in the rated outcomes (Yes = confirmed as predicted, Partial = partially shifted or milder, No = did not materialize as predicted), AND any extra developments shared by the user.',
+      '',
+      'Observed Real-World Outcomes (ALREADY HAPPENED — DO NOT re-issue or modify these rated cards in <pa_events>):',
+      ratedSummaryText + watchOutSummaryText + additionalDevelopmentsSection,
+      '',
+      'Remaining / Unrated Predictions to Re-Infer & Update:',
+      remainingSummaryText,
+      '',
+      'CRITICAL OUTPUT INSTRUCTIONS:',
+      '1. Start with Section 1 ("## 1. Answer") clearly summarizing what actually happened from the rated feedback (and any additional developments), how the overall judgement changes compared to what was earlier predicted, and how much confidence shifted.',
+      '2. In Section 3 ("## 3. Detailed ' +
+        getPromptDomainShortLabel(effectiveDomain) +
+        ' Event Breakdown"), list ONLY the recalibrated remaining/unrated events (explicitly note how each remaining event differed in probability %, timing, or unfolding compared to the original prediction).',
+      '3. In <pa_events>...</pa_events>, return JSON objects ONLY for the recalibrated remaining/unrated cards (never duplicate the already-rated cards above).',
+      '4. For EVERY item inside <pa_events>, include these extra calibration fields alongside title/when/probability/how/category/icon:',
+      '   - "originalCardId": "<the exact originalCardId of the unrated card it updates>"',
+      '   - "changed": true or false (true if probability, timing, title, or expectation shifted after calibration)',
+      '   - "changeReason": "<1 short plain-English sentence explaining how much and why it differed or stayed consistent with the observed feedback>"',
+      '5. Keep ZERO astrological terms inside event cards and caution dates.',
+    ].join('\n');
+
+    const rootMessageWithCtx = targetCachedContext
+      ? `${targetCachedContext}\n\nQuestion:\n${rootUserTurn.content.trim()}`
+      : rootUserTurn.content.trim();
+    const targetHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      { role: 'user', content: rootMessageWithCtx },
+      { role: 'assistant', content: latestReplyTurn.content },
+    ];
+
+    if (recalibrateAbortRef.current) {
+      recalibrateAbortRef.current.abort();
+    }
+    const abortController = new AbortController();
+    recalibrateAbortRef.current = abortController;
+
+    setRecalibrateError(null);
+    setIsRecalibrating(true);
+    const requestStartedAt = Date.now();
+    const estimatedInputTokens = Math.max(
+      1,
+      Math.round(
+        (targetSystemInstruction.length +
+          rootMessageWithCtx.length +
+          latestReplyTurn.content.length +
+          recalibrationMessage.length) /
+          4,
+      ),
+    );
+    setNowMs(requestStartedAt);
+    setTelemetry((prev) => ({
+      ...prev,
+      phase: 'Thinking',
+      isThinking: true,
+      startedAtMs: requestStartedAt,
+      promptChars: recalibrationMessage.length,
+      historyTurnsUsed: targetHistory.length,
+      inputTokens: estimatedInputTokens,
+      outputTokens: undefined,
+      totalTokens: undefined,
+      tokensPerSecond: undefined,
+      durationMs: undefined,
+      lastError: '',
+    }));
+
+    const timeoutSec = Math.max(0, Number(settingsRef.current.requestTimeoutSeconds) || 0);
+    const adapterCfg = settingsRef.current.publicLlm.adapters[targetPublicAdapter];
+
+    pushContextLog(
+      'info',
+      `Re-inferring ${unratedCards.length} remaining cards with ${ratedCards.length} rated outcomes -> ${targetPublicAdapter}/${targetModel}`,
+    );
+
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
+        body: JSON.stringify({
+          scope: 'public',
+          adapterId: targetPublicAdapter,
+          message: recalibrationMessage,
+          history: targetHistory,
+          options: {
+            model: adapterCfg.model,
+            systemInstruction: targetSystemInstruction,
+            thinkingLevel: adapterCfg.thinkingLevel,
+            endpointUrl: adapterCfg.endpointUrl,
+            maxTokens: adapterCfg.maxTokens,
+            requestTimeoutSeconds: timeoutSec,
+          },
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        text?: string;
+        adapterId?: AnyAdapterId;
+        scope?: ConversationScope;
+        model?: string;
+        protocol?: string;
+        durationMs?: number;
+        tokenCount?: number;
+        inputTokens?: number;
+        outputTokens?: number;
+        tokensPerSecond?: number;
+        error?: string;
+      };
+
+      if (!response.ok || payload.error || !payload.text) {
+        throw new Error(payload.error || 'Adapter returned an error during re-inference.');
+      }
+      if (abortController.signal.aborted) return;
+
+      const elapsedMs = Math.max(1, payload.durationMs ?? Date.now() - requestStartedAt);
+      const estimatedOutputTokens = Math.max(1, Math.round(payload.text.length / 4));
+      const inputTokens =
+        typeof payload.inputTokens === 'number' && payload.inputTokens > 0
+          ? payload.inputTokens
+          : estimatedInputTokens;
+      const outputTokens =
+        typeof payload.outputTokens === 'number' && payload.outputTokens > 0
+          ? payload.outputTokens
+          : typeof payload.tokenCount === 'number' && payload.tokenCount > inputTokens
+            ? payload.tokenCount - inputTokens
+            : estimatedOutputTokens;
+      const totalTokens =
+        typeof payload.tokenCount === 'number' && payload.tokenCount > 0
+          ? payload.tokenCount
+          : inputTokens + outputTokens;
+      const tokensPerSecond =
+        typeof payload.tokensPerSecond === 'number' && payload.tokensPerSecond > 0
+          ? payload.tokensPerSecond
+          : Number((outputTokens / (elapsedMs / 1000)).toFixed(1));
+
+      const { cleanMarkdown, events: parsedNewEvents, carefulDates } =
+        parseResponseEventsAndReport(payload.text, effectiveDomain);
+      const nowIso = new Date().toISOString();
+
+      // Filter out any accidental duplicates of already-rated cards
+      const ratedKeys = new Set(ratedCards.map((c) => getEventFeedbackKey(c)));
+      const filteredRecalibrated = parsedNewEvents.filter(
+        (evt) => !ratedKeys.has(getEventFeedbackKey(evt)),
+      );
+
+      const usedOrigIds = new Set<string>();
+      const normCompare = (val?: string) =>
+        (val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+      const updatedUnratedCards: EventCardItem[] = (
+        filteredRecalibrated.length > 0 ? filteredRecalibrated : unratedCards
+      ).map((candidate, idx) => {
+        const directMatch = candidate.originalCardId
+          ? unratedCards.find(
+              (u) => u.id === candidate.originalCardId && !usedOrigIds.has(u.id),
+            )
+          : undefined;
+        const fallbackMatch =
+          directMatch ??
+          unratedCards.find(
+            (u) =>
+              !usedOrigIds.has(u.id) &&
+              normCompare(u.title).slice(0, 16) ===
+                normCompare(candidate.title).slice(0, 16),
+          ) ??
+          unratedCards.find((u, uIdx) => uIdx === idx && !usedOrigIds.has(u.id)) ??
+          unratedCards.find((u) => !usedOrigIds.has(u.id));
+
+        if (fallbackMatch) {
+          usedOrigIds.add(fallbackMatch.id);
+          const origWhen =
+            fallbackMatch.when || fallbackMatch.dateRange || fallbackMatch.timeframe;
+          const newWhen = candidate.when || candidate.dateRange || candidate.timeframe;
+          const origProb = fallbackMatch.probability || fallbackMatch.likelihood;
+          const newProb = candidate.probability || candidate.likelihood;
+          const origHow = fallbackMatch.how || fallbackMatch.summary;
+          const newHow = candidate.how || candidate.summary;
+
+          const hasMaterialDiff =
+            normCompare(candidate.title) !== normCompare(fallbackMatch.title) ||
+            normCompare(newWhen) !== normCompare(origWhen) ||
+            normCompare(newProb) !== normCompare(origProb) ||
+            normCompare(newHow) !== normCompare(origHow);
+          const isChanged = hasMaterialDiff || candidate.changed === true;
+
+          return normalizeEventCardItem(
+            {
+              ...candidate,
+              id: fallbackMatch.id,
+              changedDecision: isChanged
+                ? {
+                    previousTitle:
+                      fallbackMatch.changedDecision?.previousTitle ?? fallbackMatch.title,
+                    previousWhen:
+                      fallbackMatch.changedDecision?.previousWhen ?? origWhen,
+                    previousProbability:
+                      fallbackMatch.changedDecision?.previousProbability ?? origProb,
+                    previousHow: fallbackMatch.changedDecision?.previousHow ?? origHow,
+                    reason:
+                      candidate.changeReason ||
+                      'Recalibrated from observed real-world outcome feedback.',
+                    updatedAt: nowIso,
+                  }
+                : fallbackMatch.changedDecision,
+            },
+            idx,
+          );
+        }
+
+        return normalizeEventCardItem(
+          {
+            ...candidate,
+            id: `evt-recal-${Date.now()}-${idx + 1}`,
+            changedDecision:
+              candidate.changed === false
+                ? undefined
+                : {
+                    reason:
+                      candidate.changeReason ||
+                      'Updated from observed real-world outcome feedback.',
+                    updatedAt: nowIso,
+                  },
+          },
+          idx,
+        );
+      });
+
+      const untouchedRemaining = unratedCards.filter((u) => !usedOrigIds.has(u.id));
+      const mergedCards: EventCardItem[] = [
+        ...ratedCards,
+        ...updatedUnratedCards,
+        ...untouchedRemaining,
+      ]
+        .map((evt, idx) => ({ evt, idx, score: getEventRatingSortScore(evt) }))
+        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+        .map((entry) => entry.evt);
+
+      const mergedCarefulDates =
+        carefulDates.length > 0 ? carefulDates : latestReplyTurn.carefulDates;
+
+      const priorSections = extractReadOutSections(latestReplyTurn.content);
+      const preservedOriginalAnswer =
+        latestReplyTurn.previousAnswer?.trim() ||
+        priorSections?.answer?.trim() ||
+        priorSections?.summary?.trim() ||
+        parseResponseEventsAndReport(latestReplyTurn.content, effectiveDomain)
+          .cleanMarkdown.replace(/^#{1,6}\s+/gm, '')
+          .trim()
+          .slice(0, 800);
+
+      const updatedReplyPreliminary: ConversationTurn = {
+        ...latestReplyTurn,
+        content: cleanMarkdown,
+        eventCards: mergedCards,
+        carefulDates: mergedCarefulDates,
+        isRecalibrated: true,
+        previousAnswer: preservedOriginalAnswer,
+        ...(trimmedAdditional
+          ? { recalibrationNote: trimmedAdditional }
+          : latestReplyTurn.recalibrationNote
+            ? { recalibrationNote: latestReplyTurn.recalibrationNote }
+            : {}),
+        timestamp: nowIso,
+        durationMs: elapsedMs,
+        tokenCount: totalTokens,
+        inputTokenCount: inputTokens,
+        outputTokenCount: outputTokens,
+        tokensPerSecond,
+        adapterProtocol: payload.protocol ?? latestReplyTurn.adapterProtocol,
+      };
+
+      const nextTurns = turns.map((t) =>
+        t.id === latestReplyTurn.id ? updatedReplyPreliminary : t,
+      );
+      const nextExchanges = buildExchangesFromTurns(nextTurns);
+      const htmlReport = buildThreadHtmlDocument({
+        title: rootUserTurn.threadName || 'Assistant Report',
+        exchanges: nextExchanges,
+        domain: rootUserTurn.promptDomain || effectiveDomain,
+        month: rootUserTurn.threadMonth,
+        year: rootUserTurn.threadYear,
+        rating: rootUserTurn.threadRating,
+        createdAt: nowIso,
+      });
+
+      const finalUpdatedReply: ConversationTurn = {
+        ...updatedReplyPreliminary,
+        htmlReport,
+      };
+
+      const finalTurns = turns.map((t) =>
+        t.id === latestReplyTurn.id ? finalUpdatedReply : t,
+      );
+      const savedTurns = finalTurns.map((t) =>
+        isProductionApp && t.id === rootUserTurn.id && t.role === 'user'
+          ? { ...t, isFinalized: true }
+          : t,
+      );
+
+      setTurns(savedTurns);
+
+      const targetRecordId = activeProductionReportId || rootUserTurn.id;
+      const existingRecord = ratedThreads.find((r) => r.id === targetRecordId);
+      const completedRecord: RatedThreadRecord = {
+        ...(existingRecord ?? {
+          id: targetRecordId,
+          turns: savedTurns,
+          ratedAt: nowIso,
+        }),
+        turns: savedTurns,
+        ratedAt: nowIso,
+        isFinalized: Boolean(existingRecord?.isFinalized ?? isProductionApp),
+        itemFeedback: activeProductionFeedbackStore ?? existingRecord?.itemFeedback,
+      };
+
+      setRatedThreads((prevRated) => {
+        const withoutCurrent = prevRated.filter((item) => item.id !== targetRecordId);
+        return [completedRecord, ...withoutCurrent];
+      });
+      void syncReportToDisk(completedRecord, htmlReport);
+
+      setSessionTokens((prev) => prev + totalTokens);
+      setTelemetry((prev) => ({
+        ...prev,
+        phase: 'Ready',
+        isThinking: false,
+        startedAtMs: undefined,
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        tokensPerSecond,
+        durationMs: Date.now() - requestStartedAt,
+        lastError: '',
+      }));
+
+      pushContextLog(
+        'success',
+        `Recalibrated ${updatedUnratedCards.length} cards from ${ratedCards.length} rated outcomes in ${(elapsedMs / 1000).toFixed(2)}s`,
+      );
+
+      if (settingsRef.current.notifications?.soundOnReply !== false) {
+        playReplyChime(false);
+      }
+    } catch (err) {
+      if (
+        abortController.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Re-inference failed.';
+      setRecalibrateError(
+        `${targetPublicAdapter} · ${targetModel}: ${formatProviderErrorDetail(message)}`,
+      );
+      setTelemetry((prev) => ({
+        ...prev,
+        phase: 'Error',
+        isThinking: false,
+        startedAtMs: undefined,
+        durationMs: Date.now() - requestStartedAt,
+        lastError: `recalibrate: ${message}`,
+      }));
+      pushContextLog('error', `Feedback re-inference failed: ${message}`);
+    } finally {
+      if (recalibrateAbortRef.current === abortController) {
+        recalibrateAbortRef.current = null;
+        setIsRecalibrating(false);
+      }
+    }
+  }, [
+    activeCarefulDates,
+    activeProductionFeedbackStore,
+    activeProductionReportId,
+    activePromptDomain,
+    isProductionApp,
+    productionStageData.cards,
+    productionStageData.latestReplyTurn,
+    pushContextLog,
+    ratedThreads,
+    syncReportToDisk,
+    turns,
+  ]);
 
   const handleSendMessage = async ({
     text,
@@ -3633,8 +4139,13 @@ export default function App() {
                 cards={productionStageData.cards}
                 readOutSections={productionStageData.readOutSections}
                 isWaitingForReply={productionStageData.isWaitingForReply}
+                waitingStatusLabel={
+                  isRecalibrating ? 'Recalibrating with Feedback…' : undefined
+                }
                 errorDetail={productionStageData.errorDetail}
                 questionText={productionStageData.latestUserTurn?.content}
+                previousAnswerText={productionStageData.previousAnswerText}
+                recalibrationNote={productionStageData.recalibrationNote}
                 periodLabel={activeCarefulPeriodLabel}
                 threadMonth={activeProductionRootTurn?.threadMonth}
                 threadYear={activeProductionRootTurn?.threadYear}
@@ -3658,8 +4169,23 @@ export default function App() {
                     feedback,
                   )
                 }
+                ratedCardsCount={
+                  productionStageData.cards.filter((c) => Boolean(c.feedback)).length
+                }
+                canResubmitFeedback={
+                  !isSending &&
+                  !isRecalibrating &&
+                  !productionStageData.isWaitingForReply &&
+                  !productionStageData.errorDetail &&
+                  Boolean(productionStageData.latestReplyTurn) &&
+                  productionStageData.cards.some((c) => Boolean(c.feedback))
+                }
+                onResubmitWithFeedback={(extraContext) =>
+                  void handleResubmitWithFeedback(extraContext)
+                }
                 canAskFollowUp={
                   !isSending &&
+                  !isRecalibrating &&
                   !productionStageData.isWaitingForReply &&
                   !productionStageData.errorDetail &&
                   Boolean(productionStageData.latestReplyTurn) &&
@@ -3699,6 +4225,11 @@ export default function App() {
                 }}
                 onCancelRequest={handleCancelRequest}
                 onRetry={() => {
+                  if (recalibrateError) {
+                    setRecalibrateError(null);
+                    void handleResubmitWithFeedback();
+                    return;
+                  }
                   if (productionStageData.latestUserTurn) {
                     void handleRetryExchange(productionStageData.latestUserTurn.id);
                   }

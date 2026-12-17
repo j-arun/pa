@@ -9,17 +9,18 @@ import {
   Heart,
   Home,
   Loader2,
-  Lock,
   MessageSquare,
   MessageSquarePlus,
   Minus,
   Pause,
   Plus,
+  RefreshCw,
   RotateCcw,
   Scale,
   Send,
   ShieldPlus,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -48,8 +49,11 @@ interface ProductionCards3DProps {
   cards: EventCardItem[];
   readOutSections: ReadOutSections | null;
   isWaitingForReply: boolean;
+  waitingStatusLabel?: string;
   errorDetail?: string | null;
   questionText?: string;
+  previousAnswerText?: string;
+  recalibrationNote?: string;
   periodLabel?: string;
   threadMonth?: string;
   threadYear?: number;
@@ -57,6 +61,9 @@ interface ProductionCards3DProps {
   providerAdapter?: 'gemini' | 'fable';
   isDarkTheme?: boolean;
   onSaveCardFeedback?: (card: EventCardItem, feedback: ItemOutcomeFeedback) => void;
+  canResubmitFeedback?: boolean;
+  ratedCardsCount?: number;
+  onResubmitWithFeedback?: (additionalContext?: string) => void;
   canAskFollowUp?: boolean;
   isSpeakerEnabled?: boolean;
   isSpeakingSummary?: boolean;
@@ -602,8 +609,11 @@ export function ProductionCards3D({
   cards,
   readOutSections,
   isWaitingForReply,
+  waitingStatusLabel,
   errorDetail,
   questionText,
+  previousAnswerText,
+  recalibrationNote,
   periodLabel,
   threadMonth,
   threadYear,
@@ -611,6 +621,9 @@ export function ProductionCards3D({
   providerAdapter = 'gemini',
   isDarkTheme = true,
   onSaveCardFeedback,
+  canResubmitFeedback = false,
+  ratedCardsCount = 0,
+  onResubmitWithFeedback,
   canAskFollowUp = false,
   isSpeakerEnabled = true,
   isSpeakingSummary = false,
@@ -628,6 +641,8 @@ export function ProductionCards3D({
 }: ProductionCards3DProps) {
   const waitingCanvasRef = useRef<HTMLDivElement | null>(null);
   const followUpInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const ratingCommentInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const resubmitInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [selectedTimelineIdx, setSelectedTimelineIdx] = useState(0);
 
@@ -643,11 +658,22 @@ export function ProductionCards3D({
   // 60-second per-card in-place flip tracking: cardId -> expiry epoch ms
   const [flippedUntilMap, setFlippedUntilMap] = useState<Record<string, number>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [editingFeedbackCardId, setEditingFeedbackCardId] = useState<string | null>(null);
-  const [cardDrafts, setCardDrafts] = useState<
-    Record<string, { outcome?: ItemFeedbackOutcome; note: string }>
-  >({});
-  const [savedCardId, setSavedCardId] = useState<string | null>(null);
+
+  // Front-face Rate Icon Popup Modal state
+  const [ratingModalTarget, setRatingModalTarget] = useState<{
+    card: EventCardItem;
+    pct: number;
+    fullWhenText: string;
+  } | null>(null);
+  const [ratingDraftOutcome, setRatingDraftOutcome] = useState<
+    ItemFeedbackOutcome | undefined
+  >(undefined);
+  const [ratingDraftNote, setRatingDraftNote] = useState('');
+  const [ratingFormError, setRatingFormError] = useState<string | null>(null);
+
+  // Pre-submit Resubmit with Feedback confirmation & extra developments popup
+  const [isResubmitModalOpen, setIsResubmitModalOpen] = useState(false);
+  const [resubmitAdditionalNote, setResubmitAdditionalNote] = useState('');
 
   const [isFollowUpOpen, setIsFollowUpOpen] = useState(false);
   const [followUpDraft, setFollowUpDraft] = useState('');
@@ -686,9 +712,12 @@ export function ProductionCards3D({
     setCarouselStartIdx(0);
     setSelectedTimelineIdx(0);
     setFlippedUntilMap({});
-    setEditingFeedbackCardId(null);
-    setCardDrafts({});
-    setSavedCardId(null);
+    setRatingModalTarget(null);
+    setRatingDraftOutcome(undefined);
+    setRatingDraftNote('');
+    setRatingFormError(null);
+    setIsResubmitModalOpen(false);
+    setResubmitAdditionalNote('');
   }, [cardDeckSignature]);
 
   // 1-second timer tick to update 60s countdown rings and auto-flip expired cards back to front
@@ -706,11 +735,7 @@ export function ProductionCards3D({
         let changed = false;
         const next: Record<string, number> = {};
         for (const [id, expiry] of Object.entries(prev)) {
-          if (editingFeedbackCardId === id) {
-            // Keep remaining seconds frozen while actively typing/editing feedback on this card
-            next[id] = expiry + 1000;
-            changed = true;
-          } else if (expiry > current) {
+          if (expiry > current) {
             next[id] = expiry;
           } else {
             changed = true;
@@ -720,18 +745,34 @@ export function ProductionCards3D({
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [editingFeedbackCardId, hasAnyFlippedCard]);
+  }, [hasAnyFlippedCard]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (ratingModalTarget) {
+          setRatingModalTarget(null);
+          setRatingFormError(null);
+          return;
+        }
+        if (isResubmitModalOpen) {
+          setIsResubmitModalOpen(false);
+          return;
+        }
         if (isFollowUpOpen) {
           setIsFollowUpOpen(false);
           return;
         }
       }
-      if (isFollowUpOpen || isWaitingForReply || errorDetail) return;
+      if (
+        ratingModalTarget ||
+        isResubmitModalOpen ||
+        isFollowUpOpen ||
+        isWaitingForReply ||
+        errorDetail
+      )
+        return;
       if (e.key === 'ArrowRight') {
         setCarouselStartIdx((prev) =>
           Math.min(Math.max(0, cards.length - visibleSlots), prev + 1),
@@ -746,7 +787,9 @@ export function ProductionCards3D({
     cards.length,
     errorDetail,
     isFollowUpOpen,
+    isResubmitModalOpen,
     isWaitingForReply,
+    ratingModalTarget,
     visibleSlots,
   ]);
 
@@ -756,6 +799,20 @@ export function ProductionCards3D({
       return () => window.clearTimeout(t);
     }
   }, [isFollowUpOpen]);
+
+  useEffect(() => {
+    if (ratingModalTarget) {
+      const t = window.setTimeout(() => ratingCommentInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [ratingModalTarget]);
+
+  useEffect(() => {
+    if (isResubmitModalOpen) {
+      const t = window.setTimeout(() => resubmitInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [isResubmitModalOpen]);
 
   // Real Three.js 3D Waiting / Rounding Crystal Sphere (active only while waiting for LLM reply)
   useEffect(() => {
@@ -1151,6 +1208,37 @@ export function ProductionCards3D({
     }));
   };
 
+  const openCardRatingModal = (
+    card: EventCardItem,
+    pct: number,
+    fullWhenText: string,
+  ) => {
+    setRatingModalTarget({ card, pct, fullWhenText });
+    setRatingDraftOutcome(card.feedback?.outcome);
+    setRatingDraftNote(card.feedback?.note ?? '');
+    setRatingFormError(null);
+  };
+
+  const closeCardRatingModal = () => {
+    setRatingModalTarget(null);
+    setRatingFormError(null);
+  };
+
+  const handleSaveRatingModal = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!ratingModalTarget || !onSaveCardFeedback) return;
+    if (!ratingDraftOutcome) {
+      setRatingFormError('Select Yes, Partial, or No before saving.');
+      return;
+    }
+    onSaveCardFeedback(ratingModalTarget.card, {
+      outcome: ratingDraftOutcome,
+      note: ratingDraftNote.trim(),
+      updatedAt: new Date().toISOString(),
+    });
+    closeCardRatingModal();
+  };
+
   const handleFollowUpSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canAskFollowUp || !onSendFollowUp) return;
@@ -1170,6 +1258,7 @@ export function ProductionCards3D({
     setIsFollowUpOpen(false);
     setFollowUpDraft('');
     setFollowUpError(null);
+    closeCardRatingModal();
     setFlippedUntilMap({});
     onStartNewThread();
   };
@@ -1182,16 +1271,16 @@ export function ProductionCards3D({
           <div ref={waitingCanvasRef} className="absolute inset-0 w-full h-full" />
           <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-between py-10 px-4">
             <div className="text-center space-y-3 flex flex-col items-center">
-              {(domain || periodLabel) && (
+              {(domain || periodLabel || waitingStatusLabel) && (
                 <div className="pa-glass-pill inline-flex items-center justify-center gap-2.5 rounded-full px-4 py-1.5">
                   {domain && <Stage2DomainEmblem domain={domain} />}
-                  {waitingPeriod && (
+                  {(waitingStatusLabel || waitingPeriod) && (
                     <span
                       className={`text-xs sm:text-sm font-bold tracking-[0.16em] uppercase tabular-nums ${
                         isDarkTheme ? 'text-sky-200' : 'text-sky-800'
                       }`}
                     >
-                      {waitingPeriod}
+                      {waitingStatusLabel || waitingPeriod}
                     </span>
                   )}
                 </div>
@@ -1300,12 +1389,24 @@ export function ProductionCards3D({
                         isDarkTheme ? 'text-sky-300' : 'text-sky-700'
                       }`}
                     >
-                      Answer
+                      {previousAnswerText?.trim() ? 'Recalibrated Answer' : 'Answer'}
                     </h2>
                     <Stage2ProviderIcon
                       provider={providerAdapter}
                       isDarkTheme={isDarkTheme}
                     />
+                    {previousAnswerText?.trim() && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${
+                          isDarkTheme
+                            ? 'bg-sky-500/20 text-sky-200 border-sky-400/45'
+                            : 'bg-sky-500/15 text-sky-800 border-sky-500/45'
+                        }`}
+                      >
+                        <RefreshCw className="w-2.5 h-2.5 shrink-0" />
+                        <span>Recalibrated</span>
+                      </span>
+                    )}
                   </div>
                   {questionText?.trim() && (
                     <p
@@ -1346,7 +1447,58 @@ export function ProductionCards3D({
                   isDarkTheme ? 'text-slate-100/95' : 'text-slate-800'
                 }`}
               >
-                {answerText ? (
+                {previousAnswerText?.trim() ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                    <div
+                      className={`rounded-xl border p-3 space-y-1.5 ${
+                        isDarkTheme
+                          ? 'border-sky-400/35 bg-sky-500/10'
+                          : 'border-sky-500/35 bg-sky-50/75'
+                      }`}
+                    >
+                      <div
+                        className={`flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider ${
+                          isDarkTheme ? 'text-sky-300' : 'text-sky-700'
+                        }`}
+                      >
+                        <RefreshCw className="w-3 h-3 shrink-0" />
+                        <span>Recalibrated Judgement</span>
+                      </div>
+                      <p className="whitespace-pre-line break-words">
+                        {answerText || summaryText || 'Recalibrated insights ready below.'}
+                      </p>
+                      {recalibrationNote?.trim() && (
+                        <p
+                          className={`pt-1.5 mt-1.5 border-t text-[11px] leading-snug ${
+                            isDarkTheme
+                              ? 'border-white/12 text-amber-200/95'
+                              : 'border-slate-900/10 text-amber-800'
+                          }`}
+                        >
+                          <span className="font-semibold">Your added context: </span>
+                          {recalibrationNote.trim()}
+                        </p>
+                      )}
+                    </div>
+
+                    <div
+                      className={`rounded-xl border p-3 space-y-1.5 ${
+                        isDarkTheme
+                          ? 'border-white/14 bg-slate-950/35 text-slate-300'
+                          : 'border-slate-300/75 bg-white/55 text-slate-700'
+                      }`}
+                    >
+                      <div
+                        className={`text-[10px] font-bold uppercase tracking-wider ${
+                          isDarkTheme ? 'text-slate-400' : 'text-slate-500'
+                        }`}
+                      >
+                        Earlier Suggestion (Before Feedback)
+                      </div>
+                      <p className="whitespace-pre-line break-words">{previousAnswerText.trim()}</p>
+                    </div>
+                  </div>
+                ) : answerText ? (
                   <p className="whitespace-pre-line break-words">{answerText}</p>
                 ) : summaryText ? (
                   <p className="whitespace-pre-line break-words">{summaryText}</p>
@@ -1599,7 +1751,6 @@ export function ProductionCards3D({
                     {visibleBottomCards.map(({ card, pct, fullWhenText }) => {
                       const expiry = flippedUntilMap[card.id] ?? 0;
                       const isFlipped = expiry > nowMs;
-                      const isEditingThisCard = editingFeedbackCardId === card.id;
                       const secondsLeft = isFlipped
                         ? Math.max(1, Math.min(CARD_FLIP_DURATION_SEC, Math.ceil((expiry - nowMs) / 1000)))
                         : CARD_FLIP_DURATION_SEC;
@@ -1619,16 +1770,7 @@ export function ProductionCards3D({
                         threadYear,
                       });
                       const savedFeedback = card.feedback;
-                      const draftState = cardDrafts[card.id];
-                      const activeOutcome = draftState?.outcome ?? savedFeedback?.outcome;
-                      const activeNote =
-                        draftState?.note !== undefined
-                          ? draftState.note
-                          : (savedFeedback?.note ?? '');
-                      const hasFeedbackChanged =
-                        Boolean(activeOutcome) &&
-                        (activeOutcome !== savedFeedback?.outcome ||
-                          activeNote.trim() !== (savedFeedback?.note ?? '').trim());
+                      const decisionChange = card.changedDecision;
 
                       const renderFeedbackFrontBadge = () => {
                         if (!savedFeedback) return null;
@@ -1647,7 +1789,7 @@ export function ProductionCards3D({
                                 : 'bg-rose-500/15 text-rose-800 border-rose-500/40';
                         return (
                           <span
-                            title={`Feedback: ${label}${savedFeedback.note ? ` — ${savedFeedback.note}` : ''}`}
+                            title={`Rated: ${label}${savedFeedback.note ? ` — ${savedFeedback.note}` : ''}`}
                             className={`ml-auto inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${styleClass}`}
                           >
                             {savedFeedback.outcome === 'yes' ? (
@@ -1662,14 +1804,65 @@ export function ProductionCards3D({
                         );
                       };
 
-                      const extendCardTimer = () => {
-                        const current = Date.now();
-                        setNowMs(current);
-                        setFlippedUntilMap((prev) => ({
-                          ...prev,
-                          [card.id]: current + CARD_FLIP_DURATION_SEC * 1000,
-                        }));
+                      const renderChangedDecisionBadge = () => {
+                        if (!decisionChange) return null;
+                        const prevBits = [
+                          decisionChange.previousProbability,
+                          decisionChange.previousWhen,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
+                        const tooltip = [
+                          'Changed Decision based on observed feedback',
+                          prevBits ? `Previously: ${prevBits}` : '',
+                          decisionChange.reason || '',
+                        ]
+                          .filter(Boolean)
+                          .join(' — ');
+                        return (
+                          <span
+                            title={tooltip}
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${
+                              savedFeedback ? '' : 'ml-auto'
+                            } ${
+                              isDarkTheme
+                                ? 'bg-sky-500/20 text-sky-200 border-sky-400/45'
+                                : 'bg-sky-500/15 text-sky-800 border-sky-500/45'
+                            }`}
+                          >
+                            <RefreshCw className="w-2.5 h-2.5 shrink-0" strokeWidth={2.4} />
+                            <span>Changed Decision</span>
+                          </span>
+                        );
                       };
+
+                      const rateButtonTooltip = !dateEval.isPassed
+                        ? dateEval.endDateLabel
+                          ? `Rate available after ${dateEval.endDateLabel}`
+                          : 'Rate available after this date passes'
+                        : savedFeedback
+                          ? `Rated: ${getFeedbackOutcomeLabel(savedFeedback.outcome)} (click to update)`
+                          : 'Rate outcome (Yes / Partial / No)';
+
+                      const rateButtonColorClass = !dateEval.isPassed
+                        ? isDarkTheme
+                          ? 'text-slate-400 opacity-35 cursor-not-allowed'
+                          : 'text-slate-500 opacity-35 cursor-not-allowed'
+                        : savedFeedback?.outcome === 'yes'
+                          ? isDarkTheme
+                            ? '!border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:brightness-110 cursor-pointer'
+                            : '!border-emerald-500/60 bg-emerald-500/15 text-emerald-700 hover:brightness-105 cursor-pointer'
+                          : savedFeedback?.outcome === 'partial'
+                            ? isDarkTheme
+                              ? '!border-amber-400/60 bg-amber-500/20 text-amber-200 hover:brightness-110 cursor-pointer'
+                              : '!border-amber-500/60 bg-amber-500/15 text-amber-700 hover:brightness-105 cursor-pointer'
+                            : savedFeedback?.outcome === 'no'
+                              ? isDarkTheme
+                                ? '!border-rose-400/60 bg-rose-500/20 text-rose-200 hover:brightness-110 cursor-pointer'
+                                : '!border-rose-500/60 bg-rose-500/15 text-rose-700 hover:brightness-105 cursor-pointer'
+                              : isDarkTheme
+                                ? 'text-amber-300 hover:!border-amber-400/65 hover:text-amber-200 cursor-pointer'
+                                : 'text-amber-600 hover:!border-amber-500/70 hover:text-amber-700 cursor-pointer';
 
                       return (
                         <motion.div
@@ -1685,12 +1878,13 @@ export function ProductionCards3D({
                             className="pa-flip-inner"
                             data-flipped={isFlipped ? 'true' : 'false'}
                           >
-                            {/* FRONT FACE: Blurred Domain Watermark + Points on Top + Weather-Style Centered % + Content & Timeline + Saved Feedback Badge */}
+                            {/* FRONT FACE: Blurred Domain Watermark + Points & Top-Right Rate Icon + Weather-Style Centered % + Content & Timeline + Saved Feedback / Changed Decision Badge */}
                             <div
                               role="button"
                               tabIndex={0}
                               onClick={() => toggleCardFlip(card.id)}
                               onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
                                   toggleCardFlip(card.id);
@@ -1704,17 +1898,42 @@ export function ProductionCards3D({
                                 isDarkTheme={isDarkTheme}
                               />
 
-                              <span
-                                aria-hidden="true"
-                                className={`pa-glass-pill absolute right-3.5 top-3.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-xl transition-transform duration-200 group-hover:translate-x-0.5 ${
-                                  isDarkTheme ? 'text-slate-200' : 'text-slate-700'
-                                }`}
-                              >
-                                <ChevronRight className="w-4 h-4" />
-                              </span>
+                              <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={!dateEval.isPassed || !onSaveCardFeedback}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!dateEval.isPassed || !onSaveCardFeedback) return;
+                                    openCardRatingModal(card, pct, fullWhenText);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.stopPropagation();
+                                    }
+                                  }}
+                                  title={rateButtonTooltip}
+                                  aria-label={rateButtonTooltip}
+                                  className={`pa-glass-pill inline-flex h-7 w-7 items-center justify-center rounded-xl transition-all ${rateButtonColorClass}`}
+                                >
+                                  <Star
+                                    className={`w-3.5 h-3.5 ${
+                                      savedFeedback ? 'fill-current' : ''
+                                    }`}
+                                  />
+                                </button>
+                                <span
+                                  aria-hidden="true"
+                                  className={`pa-glass-pill inline-flex h-7 w-7 items-center justify-center rounded-xl transition-transform duration-200 group-hover:translate-x-0.5 ${
+                                    isDarkTheme ? 'text-slate-200' : 'text-slate-700'
+                                  }`}
+                                >
+                                  <ChevronRight className="w-4 h-4" />
+                                </span>
+                              </div>
 
                               {/* Top Points overlaid cleanly on top of blurred domain icon */}
-                              <div className="relative z-10 pr-9 shrink-0">
+                              <div className="relative z-10 pr-16 shrink-0">
                                 <h3
                                   className={`font-display text-[13px] sm:text-[13.5px] font-bold leading-snug line-clamp-2 break-words ${
                                     isDarkTheme ? 'text-white' : 'text-slate-900'
@@ -1724,20 +1943,47 @@ export function ProductionCards3D({
                                 </h3>
                               </div>
 
-                              {/* Middle: Weather-Card Style Percentage */}
-                              <div className="relative z-10 flex items-center justify-center py-0.5 shrink-0">
-                                <span
-                                  className={`font-display text-4xl sm:text-[42px] font-light tracking-tight leading-none tabular-nums ${
-                                    isDarkTheme
-                                      ? 'text-white drop-shadow-[0_2px_12px_rgba(56,189,248,0.22)]'
-                                      : 'text-slate-900'
-                                  }`}
-                                >
-                                  {pct}%
-                                </span>
-                              </div>
+                              {/* Middle: Weather-Card Style Percentage + Explicit Delta from Earlier Prediction */}
+                              {(() => {
+                                const prevPct = decisionChange?.previousProbability
+                                  ? extractNumericPercent(decisionChange.previousProbability)
+                                  : null;
+                                const deltaPct = prevPct !== null ? pct - prevPct : null;
+                                return (
+                                  <div className="relative z-10 flex items-baseline justify-center gap-2 py-0.5 shrink-0">
+                                    <span
+                                      className={`font-display text-4xl sm:text-[42px] font-light tracking-tight leading-none tabular-nums ${
+                                        isDarkTheme
+                                          ? 'text-white drop-shadow-[0_2px_12px_rgba(56,189,248,0.22)]'
+                                          : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {pct}%
+                                    </span>
+                                    {prevPct !== null && deltaPct !== null && deltaPct !== 0 && (
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-[10.5px] font-semibold tabular-nums ${
+                                          deltaPct > 0
+                                            ? isDarkTheme
+                                              ? 'text-emerald-300'
+                                              : 'text-emerald-700'
+                                            : isDarkTheme
+                                              ? 'text-amber-300'
+                                              : 'text-amber-700'
+                                        }`}
+                                        title={`Previously ${decisionChange?.previousProbability} (${deltaPct > 0 ? `+${deltaPct}` : deltaPct}% difference)`}
+                                      >
+                                        <span className="line-through opacity-65">{prevPct}%</span>
+                                        <span>
+                                          ({deltaPct > 0 ? `+${deltaPct}` : deltaPct}%)
+                                        </span>
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
-                              {/* Rest of the portion: Content + Timeline & Rating + Saved Badge */}
+                              {/* Rest of the portion: Content + Timeline & Rating + Saved Outcome / Changed Decision Badge */}
                               <div className="relative z-10 min-h-0 flex flex-col justify-end gap-1">
                                 {contentText && (
                                   <p
@@ -1748,7 +1994,7 @@ export function ProductionCards3D({
                                     {contentText}
                                   </p>
                                 )}
-                                {(fullWhenText || rawRatingLabel || savedFeedback) && (
+                                {(fullWhenText || rawRatingLabel || savedFeedback || decisionChange) && (
                                   <div
                                     className={`flex items-center gap-1.5 text-[11px] font-medium tabular-nums min-w-0 ${
                                       isDarkTheme ? 'text-sky-200/90' : 'text-sky-800'
@@ -1766,32 +2012,24 @@ export function ProductionCards3D({
                                       <span className="truncate opacity-85">{rawRatingLabel}</span>
                                     )}
                                     {renderFeedbackFrontBadge()}
+                                    {renderChangedDecisionBadge()}
                                   </div>
                                 )}
                               </div>
                             </div>
 
-                            {/* BACK FACE: Transparent Theme Glass + Blurred Domain Watermark + "How it will happen" + "Did it happen?" + 60s Auto-Flip Ring */}
+                            {/* BACK FACE: Transparent Theme Glass + Blurred Domain Watermark + "How it will happen" + Changed Decision Diff + 60s Auto-Flip Ring */}
                             <div
                               role="button"
                               tabIndex={0}
-                              onClick={() => {
-                                if (editingFeedbackCardId === card.id) {
-                                  setEditingFeedbackCardId(null);
-                                }
-                                toggleCardFlip(card.id);
-                              }}
+                              onClick={() => toggleCardFlip(card.id)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
                                   toggleCardFlip(card.id);
                                 }
                               }}
-                              aria-label={`${card.title} explanation. ${
-                                isEditingThisCard
-                                  ? 'Auto-flip paused while editing feedback.'
-                                  : `Automatically flips back in ${secondsLeft} seconds.`
-                              }`}
+                              aria-label={`${card.title} explanation. Automatically flips back in ${secondsLeft} seconds.`}
                               className="pa-flip-face pa-flip-back pa-glass-card relative overflow-hidden rounded-[24px] p-3.5 sm:p-4 flex flex-col justify-between cursor-pointer text-left"
                             >
                               <BlurredDomainWatermark
@@ -1818,11 +2056,7 @@ export function ProductionCards3D({
                                 </div>
 
                                 <div
-                                  title={
-                                    isEditingThisCard
-                                      ? 'Auto-flip paused while typing'
-                                      : `Auto-flips back in ${secondsLeft}s`
-                                  }
+                                  title={`Auto-flips back in ${secondsLeft}s`}
                                   className="relative inline-flex items-center justify-center w-7 h-7 shrink-0"
                                 >
                                   <svg className="w-7 h-7 -rotate-90" viewBox="0 0 24 24">
@@ -1851,7 +2085,7 @@ export function ProductionCards3D({
                                       isDarkTheme ? 'text-amber-200' : 'text-slate-800'
                                     }`}
                                   >
-                                    {isEditingThisCard ? '❚❚' : `${secondsLeft}s`}
+                                    {secondsLeft}s
                                   </span>
                                 </div>
                               </div>
@@ -1859,7 +2093,6 @@ export function ProductionCards3D({
                               <div
                                 className="relative z-10 flex-1 min-h-0 overflow-y-auto fluent-scroll select-text pr-1 space-y-2.5"
                                 onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => e.stopPropagation()}
                               >
                                 <div>
                                   <div
@@ -1878,181 +2111,84 @@ export function ProductionCards3D({
                                   </p>
                                 </div>
 
-                                <div
-                                  className={`pt-2 border-t ${
-                                    isDarkTheme ? 'border-white/12' : 'border-slate-900/10'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                                    <span
-                                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                                {decisionChange && (
+                                  <div
+                                    className={`rounded-xl border px-2.5 py-2 space-y-1 ${
+                                      isDarkTheme
+                                        ? 'border-sky-400/35 bg-sky-500/12'
+                                        : 'border-sky-500/35 bg-sky-500/10'
+                                    }`}
+                                  >
+                                    <div
+                                      className={`flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider ${
+                                        isDarkTheme ? 'text-sky-300' : 'text-sky-700'
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-1">
+                                        <RefreshCw className="w-2.5 h-2.5 shrink-0" />
+                                        <span>Changed Decision</span>
+                                      </span>
+                                      {decisionChange.previousProbability && (() => {
+                                        const prevP = extractNumericPercent(decisionChange.previousProbability);
+                                        const diff = pct - prevP;
+                                        return diff !== 0 ? (
+                                          <span className="tabular-nums">
+                                            {diff > 0 ? `+${diff}%` : `${diff}%`}
+                                          </span>
+                                        ) : null;
+                                      })()}
+                                    </div>
+                                    {(decisionChange.previousProbability ||
+                                      decisionChange.previousWhen) && (
+                                      <p
+                                        className={`text-[11px] font-medium tabular-nums ${
+                                          isDarkTheme ? 'text-slate-300' : 'text-slate-600'
+                                        }`}
+                                      >
+                                        Earlier:{' '}
+                                        {[
+                                          decisionChange.previousProbability,
+                                          decisionChange.previousWhen,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}{' '}
+                                        → Now: {[`${pct}%`, fullWhenText].filter(Boolean).join(' · ')}
+                                      </p>
+                                    )}
+                                    {decisionChange.reason && (
+                                      <p
+                                        className={`text-[11px] leading-snug ${
+                                          isDarkTheme ? 'text-slate-200/95' : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {decisionChange.reason}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {savedFeedback?.note && (
+                                  <div
+                                    className={`pt-2 border-t ${
+                                      isDarkTheme ? 'border-white/12' : 'border-slate-900/10'
+                                    }`}
+                                  >
+                                    <div
+                                      className={`text-[10px] font-bold uppercase tracking-wider mb-0.5 ${
                                         isDarkTheme ? 'text-amber-300' : 'text-amber-700'
                                       }`}
                                     >
-                                      Did it happen?
-                                    </span>
-                                    {savedCardId === card.id && (
-                                      <span
-                                        className={`inline-flex items-center gap-1 text-[10px] font-semibold ${
-                                          isDarkTheme ? 'text-emerald-300' : 'text-emerald-700'
-                                        }`}
-                                      >
-                                        <Check className="w-3 h-3" />
-                                        Saved
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {dateEval.isPassed ? (
-                                    <div className="space-y-2">
-                                      <div
-                                        role="radiogroup"
-                                        aria-label="Did this event happen?"
-                                        className={`grid grid-cols-3 gap-1 p-0.5 rounded-lg border ${
-                                          isDarkTheme
-                                            ? 'bg-slate-950/50 border-white/12'
-                                            : 'bg-white/60 border-slate-300/80'
-                                        }`}
-                                      >
-                                        {(['yes', 'partial', 'no'] as const).map((option) => {
-                                          const selected = activeOutcome === option;
-                                          const label = getFeedbackOutcomeLabel(option);
-                                          const activeClasses =
-                                            option === 'yes'
-                                              ? isDarkTheme
-                                                ? 'bg-emerald-500/28 text-emerald-100 border-emerald-400/60'
-                                                : 'bg-emerald-600 text-white border-emerald-600'
-                                              : option === 'partial'
-                                                ? isDarkTheme
-                                                  ? 'bg-amber-500/28 text-amber-100 border-amber-400/60'
-                                                  : 'bg-amber-500 text-white border-amber-500'
-                                                : isDarkTheme
-                                                  ? 'bg-rose-500/28 text-rose-100 border-rose-400/60'
-                                                  : 'bg-rose-600 text-white border-rose-600';
-                                          return (
-                                            <button
-                                              key={option}
-                                              type="button"
-                                              role="radio"
-                                              aria-checked={selected}
-                                              onClick={() => {
-                                                extendCardTimer();
-                                                setCardDrafts((prev) => ({
-                                                  ...prev,
-                                                  [card.id]: {
-                                                    outcome: option,
-                                                    note:
-                                                      prev[card.id]?.note !== undefined
-                                                        ? prev[card.id].note
-                                                        : (savedFeedback?.note ?? ''),
-                                                  },
-                                                }));
-                                              }}
-                                              className={`px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                                                selected
-                                                  ? activeClasses
-                                                  : isDarkTheme
-                                                    ? 'border-transparent text-slate-300 hover:bg-white/10'
-                                                    : 'border-transparent text-slate-700 hover:bg-slate-900/5'
-                                              }`}
-                                            >
-                                              {label}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-
-                                      <textarea
-                                        rows={2}
-                                        value={activeNote}
-                                        onFocus={() => {
-                                          setEditingFeedbackCardId(card.id);
-                                          extendCardTimer();
-                                        }}
-                                        onBlur={() => {
-                                          setEditingFeedbackCardId((prev) =>
-                                            prev === card.id ? null : prev,
-                                          );
-                                        }}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setCardDrafts((prev) => ({
-                                            ...prev,
-                                            [card.id]: {
-                                              outcome: activeOutcome,
-                                              note: val,
-                                            },
-                                          }));
-                                        }}
-                                        placeholder="What actually happened or how did you feel?"
-                                        className={`w-full resize-none rounded-xl border px-2.5 py-1.5 text-[11px] leading-snug focus:outline-none ${
-                                          isDarkTheme
-                                            ? 'border-white/15 bg-slate-950/55 text-slate-100 placeholder:text-slate-400 focus:border-sky-400'
-                                            : 'border-slate-300/90 bg-white/85 text-slate-900 placeholder:text-slate-500 focus:border-sky-500'
-                                        }`}
-                                      />
-
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span
-                                          className={`text-[10px] truncate ${
-                                            isDarkTheme ? 'text-slate-400' : 'text-slate-500'
-                                          }`}
-                                        >
-                                          {activeOutcome
-                                            ? hasFeedbackChanged
-                                              ? 'Ready to save'
-                                              : 'Feedback recorded'
-                                            : 'Select Yes, Partial, or No'}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          disabled={!activeOutcome || !onSaveCardFeedback}
-                                          onClick={() => {
-                                            if (!activeOutcome || !onSaveCardFeedback) return;
-                                            onSaveCardFeedback(card, {
-                                              outcome: activeOutcome,
-                                              note: activeNote.trim(),
-                                              updatedAt: new Date().toISOString(),
-                                            });
-                                            setSavedCardId(card.id);
-                                            setEditingFeedbackCardId((prev) =>
-                                              prev === card.id ? null : prev,
-                                            );
-                                            extendCardTimer();
-                                            window.setTimeout(() => {
-                                              setSavedCardId((prev) =>
-                                                prev === card.id ? null : prev,
-                                              );
-                                            }, 2000);
-                                          }}
-                                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                                            activeOutcome && onSaveCardFeedback
-                                              ? 'bg-sky-600 hover:bg-sky-500 text-white cursor-pointer'
-                                              : isDarkTheme
-                                                ? 'bg-white/10 text-slate-400 cursor-not-allowed'
-                                                : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                                          }`}
-                                        >
-                                          <Check className="w-3 h-3" />
-                                          <span>Save</span>
-                                        </button>
-                                      </div>
+                                      Your Rating · {getFeedbackOutcomeLabel(savedFeedback.outcome)}
                                     </div>
-                                  ) : (
-                                    <div
-                                      className={`flex items-center gap-1.5 text-[11px] ${
-                                        isDarkTheme ? 'text-slate-400' : 'text-slate-500'
+                                    <p
+                                      className={`text-[11px] leading-snug ${
+                                        isDarkTheme ? 'text-slate-200/95' : 'text-slate-800'
                                       }`}
                                     >
-                                      <Lock className="w-3 h-3 shrink-0 opacity-80" />
-                                      <span>
-                                        {dateEval.endDateLabel
-                                          ? `Available after ${dateEval.endDateLabel}`
-                                          : 'Available after this date passes'}
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
+                                      {savedFeedback.note}
+                                    </p>
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -2192,6 +2328,33 @@ export function ProductionCards3D({
               )}
 
               <div className="flex items-center gap-2 shrink-0">
+                {canResubmitFeedback && onResubmitWithFeedback && (
+                  <button
+                    type="button"
+                    onClick={() => setIsResubmitModalOpen(true)}
+                    title="Review your card ratings, add anything else that happened, and re-infer predictions"
+                    className={`pa-glass-pill inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer ${
+                      isDarkTheme
+                        ? '!border-amber-400/50 text-amber-100 hover:brightness-115'
+                        : '!border-amber-500/55 text-amber-900 hover:brightness-105'
+                    }`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Resubmit with Feedback</span>
+                    {ratedCardsCount > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
+                          isDarkTheme
+                            ? 'bg-amber-400/20 text-amber-200'
+                            : 'bg-amber-500/20 text-amber-900'
+                        }`}
+                      >
+                        {ratedCardsCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+
                 {canAskFollowUp && (
                   <button
                     type="button"
@@ -2249,6 +2412,329 @@ export function ProductionCards3D({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Event Card Rate Outcome Popup Modal */}
+      {ratingModalTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-md"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="prod-card-rate-title"
+          onClick={closeCardRatingModal}
+        >
+          <form
+            onSubmit={handleSaveRatingModal}
+            onClick={(e) => e.stopPropagation()}
+            className="pa-glass-card relative w-full max-w-md rounded-[26px] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Stage2DomainEmblem domain={effectiveDomain} />
+                <div className="min-w-0">
+                  <h3
+                    id="prod-card-rate-title"
+                    className={`font-display text-sm font-bold leading-snug break-words ${
+                      isDarkTheme ? 'text-white' : 'text-slate-900'
+                    }`}
+                  >
+                    {ratingModalTarget.card.title}
+                  </h3>
+                  <p
+                    className={`text-[11px] font-mono font-semibold tabular-nums ${
+                      isDarkTheme ? 'text-amber-200' : 'text-amber-700'
+                    }`}
+                  >
+                    {[ratingModalTarget.fullWhenText, `${ratingModalTarget.pct}%`]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={closeCardRatingModal}
+                aria-label="Close rating popup"
+                className={`pa-glass-pill inline-flex h-8 w-8 items-center justify-center rounded-xl transition-all cursor-pointer shrink-0 ${
+                  isDarkTheme
+                    ? 'text-slate-200 hover:text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <div
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  isDarkTheme ? 'text-amber-300' : 'text-amber-700'
+                }`}
+              >
+                Did it happen?
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Did this event happen?"
+                className={`grid grid-cols-3 gap-1.5 p-1 rounded-xl border ${
+                  isDarkTheme
+                    ? 'bg-slate-950/55 border-white/14'
+                    : 'bg-white/65 border-slate-300/80'
+                }`}
+              >
+                {(['yes', 'partial', 'no'] as const).map((option) => {
+                  const selected = ratingDraftOutcome === option;
+                  const label = getFeedbackOutcomeLabel(option);
+                  const activeClasses =
+                    option === 'yes'
+                      ? isDarkTheme
+                        ? 'bg-emerald-500/28 text-emerald-100 border-emerald-400/60'
+                        : 'bg-emerald-600 text-white border-emerald-600'
+                      : option === 'partial'
+                        ? isDarkTheme
+                          ? 'bg-amber-500/28 text-amber-100 border-amber-400/60'
+                          : 'bg-amber-500 text-white border-amber-500'
+                        : isDarkTheme
+                          ? 'bg-rose-500/28 text-rose-100 border-rose-400/60'
+                          : 'bg-rose-600 text-white border-rose-600';
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        setRatingDraftOutcome(option);
+                        if (ratingFormError) setRatingFormError(null);
+                      }}
+                      className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        selected
+                          ? activeClasses
+                          : isDarkTheme
+                            ? 'border-transparent text-slate-300 hover:bg-white/10'
+                            : 'border-transparent text-slate-700 hover:bg-slate-900/5'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <textarea
+                ref={ratingCommentInputRef}
+                rows={3}
+                value={ratingDraftNote}
+                onChange={(e) => setRatingDraftNote(e.target.value)}
+                placeholder="Share what actually happened so future predictions can recalibrate..."
+                className={`w-full resize-none rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed focus:outline-none ${
+                  isDarkTheme
+                    ? 'border-white/18 bg-slate-950/55 text-white placeholder:text-slate-400 focus:border-sky-400'
+                    : 'border-sky-200/90 bg-white/85 text-slate-900 placeholder:text-slate-500 focus:border-sky-500 focus:bg-white'
+                }`}
+              />
+              {ratingFormError && (
+                <p role="alert" className="text-xs font-semibold text-rose-500">
+                  {ratingFormError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeCardRatingModal}
+                className="pa-glass-pill px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!ratingDraftOutcome || !onSaveCardFeedback}
+                className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors ${
+                  ratingDraftOutcome && onSaveCardFeedback
+                    ? 'bg-sky-600 hover:bg-sky-500 text-white cursor-pointer'
+                    : isDarkTheme
+                      ? 'bg-white/10 text-slate-400 cursor-not-allowed'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Pre-Submit Resubmit with Feedback Modal (Untouched Card Ratings + Extra Real-World Context) */}
+      {isResubmitModalOpen && canResubmitFeedback && onResubmitWithFeedback && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-md"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="prod-resubmit-feedback-title"
+          onClick={() => setIsResubmitModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const extra = resubmitAdditionalNote.trim();
+              setIsResubmitModalOpen(false);
+              onResubmitWithFeedback(extra || undefined);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="pa-glass-card relative w-full max-w-lg rounded-[26px] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Stage2DomainEmblem domain={effectiveDomain} />
+                <div className="min-w-0">
+                  <h3
+                    id="prod-resubmit-feedback-title"
+                    className={`font-display text-sm font-bold leading-snug ${
+                      isDarkTheme ? 'text-white' : 'text-slate-900'
+                    }`}
+                  >
+                    Resubmit with Feedback
+                  </h3>
+                  <p
+                    className={`text-[11px] font-medium ${
+                      isDarkTheme ? 'text-sky-200/85' : 'text-slate-600'
+                    }`}
+                  >
+                    Recalibrates remaining cards using your saved outcomes and any new developments
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsResubmitModalOpen(false)}
+                aria-label="Close resubmit dialog"
+                className={`pa-glass-pill inline-flex h-8 w-8 items-center justify-center rounded-xl transition-all cursor-pointer shrink-0 ${
+                  isDarkTheme
+                    ? 'text-slate-200 hover:text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Read-only summary of rated cards (kept completely separate/untouched) */}
+            <div className="space-y-1.5">
+              <div
+                className={`text-[10.5px] font-bold uppercase tracking-wider ${
+                  isDarkTheme ? 'text-amber-300' : 'text-amber-700'
+                }`}
+              >
+                Rated Card Feedback Included
+              </div>
+              <div className="pa-glass-subwell max-h-36 overflow-y-auto fluent-scroll rounded-2xl p-2.5 space-y-1.5">
+                {cardItems
+                  .filter((item) => Boolean(item.card.feedback))
+                  .map(({ card, pct, fullWhenText }) => {
+                    const fb = card.feedback!;
+                    const badgeClass =
+                      fb.outcome === 'yes'
+                        ? isDarkTheme
+                          ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                          : 'bg-emerald-500/15 text-emerald-800 border-emerald-500/40'
+                        : fb.outcome === 'partial'
+                          ? isDarkTheme
+                            ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                            : 'bg-amber-500/15 text-amber-800 border-amber-500/40'
+                          : isDarkTheme
+                            ? 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                            : 'bg-rose-500/15 text-rose-800 border-rose-500/40';
+                    return (
+                      <div
+                        key={card.id}
+                        className={`rounded-xl px-2.5 py-2 text-xs space-y-0.5 ${
+                          isDarkTheme ? 'bg-slate-950/45' : 'bg-white/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`font-semibold truncate ${
+                              isDarkTheme ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            {card.title}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none shrink-0 ${badgeClass}`}
+                          >
+                            {getFeedbackOutcomeLabel(fb.outcome)}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-[10.5px] tabular-nums ${
+                            isDarkTheme ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          {[fullWhenText, `${pct}%`].filter(Boolean).join(' · ')}
+                        </div>
+                        {fb.note && (
+                          <p
+                            className={`text-[11px] leading-snug ${
+                              isDarkTheme ? 'text-slate-200/90' : 'text-slate-700'
+                            }`}
+                          >
+                            {fb.note}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="prod-resubmit-extra-input"
+                className={`block text-[11px] font-bold uppercase tracking-wider ${
+                  isDarkTheme ? 'text-sky-300' : 'text-sky-700'
+                }`}
+              >
+                Anything else happened or shifted? (Optional)
+              </label>
+              <textarea
+                id="prod-resubmit-extra-input"
+                ref={resubmitInputRef}
+                rows={3}
+                value={resubmitAdditionalNote}
+                onChange={(e) => setResubmitAdditionalNote(e.target.value)}
+                placeholder="Share anything unexpected that happened instead or new developments not shown on the cards..."
+                className={`w-full resize-none rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed focus:outline-none ${
+                  isDarkTheme
+                    ? 'border-white/18 bg-slate-950/55 text-white placeholder:text-slate-400 focus:border-sky-400'
+                    : 'border-sky-200/90 bg-white/85 text-slate-900 placeholder:text-slate-500 focus:border-sky-500 focus:bg-white'
+                }`}
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsResubmitModalOpen(false)}
+                className="pa-glass-pill px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white shadow-sm transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Resubmit &amp; Recalibrate</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
