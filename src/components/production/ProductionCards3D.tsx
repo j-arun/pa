@@ -1,13 +1,9 @@
 import {
-  Briefcase,
   CalendarPlus,
   CalendarX2,
   Check,
   ChevronLeft,
   ChevronRight,
-  Coins,
-  Heart,
-  Home,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
@@ -16,9 +12,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Scale,
   Send,
-  ShieldPlus,
   Sparkles,
   Star,
   X,
@@ -43,6 +37,7 @@ import {
   getMonthNumberFromName,
   getPromptDomainShortLabel,
 } from '../../utils/promptTemplates';
+import { EventCategoryEmblem, getDomainEmblemIcon } from '../DomainEmblem';
 import { WhatsAppSymbol } from '../WhatsAppSymbol';
 
 interface ProductionCards3DProps {
@@ -100,25 +95,12 @@ function Stage2DomainEmblem({ domain }: { domain: PromptDomain }) {
     <span
       title={meta.label}
       aria-label={meta.label}
-      className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/40 shadow-sm shrink-0"
+      className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-white/85 dark:bg-slate-900/75 shadow-sm shrink-0"
       style={{
-        background: `radial-gradient(circle at 35% 30%, #ffffff 0%, ${meta.accentHex} 55%, ${meta.glowHex} 100%)`,
-        boxShadow: `0 0 16px ${meta.accentHex}66`,
+        boxShadow: `0 0 14px ${meta.accentHex}55`,
       }}
     >
-      {domain === 'astrology' ? (
-        <Briefcase className="w-3.5 h-3.5 text-white drop-shadow" strokeWidth={2.3} />
-      ) : domain === 'family' ? (
-        <Home className="w-3.5 h-3.5 text-white drop-shadow" strokeWidth={2.3} />
-      ) : domain === 'finance' ? (
-        <Coins className="w-3.5 h-3.5 text-white drop-shadow" strokeWidth={2.3} />
-      ) : domain === 'general' ? (
-        <Heart className="w-3.5 h-3.5 text-white fill-white/90 drop-shadow" strokeWidth={2.2} />
-      ) : domain === 'litigation' ? (
-        <Scale className="w-3.5 h-3.5 text-white drop-shadow" strokeWidth={2.3} />
-      ) : (
-        <ShieldPlus className="w-3.5 h-3.5 text-white drop-shadow" strokeWidth={2.3} />
-      )}
+      <EventCategoryEmblem icon={getDomainEmblemIcon(domain)} className="w-4.5 h-4.5 shrink-0" />
     </span>
   );
 }
@@ -217,31 +199,6 @@ function BlurredDomainWatermark({
   domain: PromptDomain;
   isDarkTheme: boolean;
 }) {
-  const colorClass =
-    domain === 'astrology'
-      ? isDarkTheme
-        ? 'text-sky-300/30'
-        : 'text-sky-600/22'
-      : domain === 'family'
-        ? isDarkTheme
-          ? 'text-emerald-300/30'
-          : 'text-emerald-600/22'
-        : domain === 'finance'
-          ? isDarkTheme
-            ? 'text-amber-300/30'
-            : 'text-amber-600/22'
-          : domain === 'general'
-            ? isDarkTheme
-              ? 'text-rose-300/30'
-              : 'text-rose-600/22'
-            : domain === 'litigation'
-              ? isDarkTheme
-                ? 'text-orange-300/30'
-                : 'text-orange-600/22'
-              : isDarkTheme
-                ? 'text-violet-300/30'
-                : 'text-violet-600/22';
-
   const glowColor = WAITING_DOMAIN_META[domain].accentHex;
 
   return (
@@ -257,19 +214,10 @@ function BlurredDomainWatermark({
           className="absolute w-28 h-28 rounded-full opacity-25 blur-2xl"
           style={{ backgroundColor: glowColor }}
         />
-        {domain === 'astrology' ? (
-          <Briefcase className={`w-24 h-24 sm:w-28 sm:h-28 ${colorClass}`} strokeWidth={1.6} />
-        ) : domain === 'general' ? (
-          <Heart className={`w-24 h-24 sm:w-28 sm:h-28 ${colorClass}`} strokeWidth={1.6} />
-        ) : domain === 'family' ? (
-          <Home className={`w-24 h-24 sm:w-28 sm:h-28 ${colorClass}`} strokeWidth={1.6} />
-        ) : domain === 'finance' ? (
-          <Coins className={`w-24 h-24 sm:w-28 sm:h-28 ${colorClass}`} strokeWidth={1.6} />
-        ) : domain === 'litigation' ? (
-          <Scale className={`w-24 h-24 sm:w-28 sm:h-28 ${colorClass}`} strokeWidth={1.6} />
-        ) : (
-          <ShieldPlus className={`w-24 h-24 sm:w-28 sm:h-28 ${colorClass}`} strokeWidth={1.6} />
-        )}
+        <EventCategoryEmblem
+          icon={getDomainEmblemIcon(domain)}
+          className={`w-24 h-24 sm:w-28 sm:h-28 ${isDarkTheme ? 'opacity-28' : 'opacity-22'}`}
+        />
       </div>
     </div>
   );

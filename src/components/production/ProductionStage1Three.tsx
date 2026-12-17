@@ -1,15 +1,9 @@
 import {
-  Briefcase,
   Calendar,
-  DollarSign,
   Eye,
-  Heart,
-  Home,
   Loader2,
   Plus,
-  Scale,
   Send,
-  Shield,
   ShieldAlert,
   Sparkles,
   X,
@@ -23,6 +17,7 @@ import type {
   PromptDomain,
   RatedThreadRecord,
 } from '../../types/workbench';
+import { EventCategoryEmblem } from '../DomainEmblem';
 import {
   extractReadOutSections,
   normalizeEventCardItem,
@@ -173,7 +168,7 @@ function normalizeRecordDomain(rawDomain?: string, relPath?: string): PromptDoma
 function drawPureCoreIconCanvas(
   icon: EventCardIconType,
   accentHex: string,
-  glowHex: string,
+  _glowHex: string,
   maxAnisotropy: number,
 ): THREE.CanvasTexture {
   const size = 256;
@@ -182,177 +177,182 @@ function drawPureCoreIconCanvas(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Pure core icon ONLY — NO outer circle, NO radial disc, NO ring
+  // Crisp Dev-style DomainEmblem vector artwork (viewBox 0..36 scaled cleanly to 256x256)
   ctx.clearRect(0, 0, size, size);
 
-  const cx = size / 2;
-  const cy = size / 2;
-
   ctx.save();
-  ctx.translate(cx, cy);
-
-  const grad = ctx.createLinearGradient(0, -90, 0, 95);
-  grad.addColorStop(0, '#ffffff');
-  grad.addColorStop(0.28, accentHex);
-  grad.addColorStop(1, glowHex);
+  ctx.translate(size / 2, size / 2);
+  const scale = 6.1;
+  ctx.scale(scale, scale);
+  ctx.translate(-18, -18);
 
   ctx.shadowColor = accentHex;
-  ctx.shadowBlur = 22;
-  ctx.fillStyle = grad;
-  ctx.strokeStyle = grad;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+  ctx.shadowBlur = 12;
 
   if (icon === 'briefcase') {
-    // Rich blue filled briefcase with crisp clasp & handle
+    // Sky-blue rounded briefcase matching Dev's DomainEmblem
+    ctx.strokeStyle = '#0284C7';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.roundRect(-78, -36, 156, 108, 22);
-    ctx.fill();
-
-    ctx.lineWidth = 14;
-    ctx.beginPath();
-    ctx.moveTo(-34, -36);
-    ctx.lineTo(-34, -64);
-    ctx.arcTo(-34, -76, -22, -76, 12);
-    ctx.lineTo(22, -76);
-    ctx.arcTo(34, -76, 34, -64, 12);
-    ctx.lineTo(34, -36);
+    ctx.moveTo(13, 11);
+    ctx.lineTo(13, 8.5);
+    ctx.quadraticCurveTo(13, 6.5, 15, 6.5);
+    ctx.lineTo(21, 6.5);
+    ctx.quadraticCurveTo(23, 6.5, 23, 8.5);
+    ctx.lineTo(23, 11);
     ctx.stroke();
 
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.fillRect(-78, 8, 156, 10);
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#38BDF8';
     ctx.beginPath();
-    ctx.roundRect(-16, -2, 32, 26, 6);
+    ctx.roundRect(5, 11, 26, 19, 4.5);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.7)';
+    ctx.fillRect(5, 17, 26, 3);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.roundRect(15.5, 16, 5, 5, 1.2);
     ctx.fill();
   } else if (icon === 'layers') {
-    // Rich emerald filled home/family silhouette with door
+    // Emerald home/family icon matching Dev's DomainEmblem
+    ctx.fillStyle = '#10B981';
     ctx.beginPath();
-    ctx.moveTo(0, -82);
-    ctx.lineTo(84, -14);
-    ctx.lineTo(64, -14);
-    ctx.lineTo(64, 72);
-    ctx.lineTo(-64, 72);
-    ctx.lineTo(-64, -14);
-    ctx.lineTo(-84, -14);
+    ctx.moveTo(6.5, 17.5);
+    ctx.lineTo(18, 7.5);
+    ctx.lineTo(29.5, 17.5);
+    ctx.lineTo(29.5, 29.5);
+    ctx.quadraticCurveTo(29.5, 31.5, 27.5, 31.5);
+    ctx.lineTo(8.5, 31.5);
+    ctx.quadraticCurveTo(6.5, 31.5, 6.5, 29.5);
     ctx.closePath();
     ctx.fill();
 
-    ctx.lineWidth = 14;
+    ctx.strokeStyle = '#059669';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(-84, -14);
-    ctx.lineTo(0, -82);
-    ctx.lineTo(84, -14);
+    ctx.moveTo(4.5, 18);
+    ctx.lineTo(18, 6);
+    ctx.lineTo(31.5, 18);
     ctx.stroke();
 
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#ecfdf5';
+    ctx.fillStyle = '#ECFDF5';
     ctx.beginPath();
-    ctx.roundRect(-22, 18, 44, 54, 8);
+    ctx.roundRect(14.5, 20.5, 7, 11, 1.8);
     ctx.fill();
   } else if (icon === 'coins') {
-    // Bold amber-gold Finance dollar glyph ONLY (no enclosing coin circle)
-    ctx.lineWidth = 22;
+    // Bold amber-gold Finance dollar glyph matching Dev's DomainEmblem
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 3.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(0, -82);
-    ctx.lineTo(0, 82);
-    ctx.stroke();
-
-    ctx.lineWidth = 24;
-    ctx.beginPath();
-    ctx.moveTo(46, -42);
-    ctx.bezierCurveTo(46, -68, -46, -68, -46, -32);
-    ctx.bezierCurveTo(-46, -2, 46, -2, 46, 32);
-    ctx.bezierCurveTo(46, 70, -46, 70, -46, 40);
-    ctx.stroke();
-
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    ctx.moveTo(-4, -76);
-    ctx.lineTo(-4, 76);
+    ctx.moveTo(18, 5.5);
+    ctx.lineTo(18, 30.5);
+    ctx.moveTo(23.5, 11.2);
+    ctx.bezierCurveTo(23.5, 8.8, 21.1, 7.4, 18, 7.4);
+    ctx.bezierCurveTo(14.7, 7.4, 12.2, 9.1, 12.2, 11.6);
+    ctx.bezierCurveTo(12.2, 14.3, 14.7, 15.6, 18.2, 16.5);
+    ctx.bezierCurveTo(21.8, 17.4, 24.2, 18.8, 24.2, 21.8);
+    ctx.bezierCurveTo(24.2, 24.6, 21.6, 26.6, 18, 26.6);
+    ctx.bezierCurveTo(14.4, 26.6, 11.8, 24.8, 11.5, 22.1);
     ctx.stroke();
   } else if (icon === 'heart') {
-    // Vibrant rose-pink heart
+    // Vibrant rose-pink heart with circular gloss highlight matching Dev's DomainEmblem
+    ctx.fillStyle = '#F43F5E';
     ctx.beginPath();
-    ctx.moveTo(0, 76);
-    ctx.bezierCurveTo(-98, 16, -98, -68, -42, -76);
-    ctx.bezierCurveTo(-12, -80, 0, -46, 0, -38);
-    ctx.bezierCurveTo(0, -46, 12, -80, 42, -76);
-    ctx.bezierCurveTo(98, -68, 98, 16, 0, 76);
+    ctx.moveTo(18, 30.5);
+    ctx.bezierCurveTo(18, 30.5, 6, 22.8, 6, 13.8);
+    ctx.bezierCurveTo(6, 9.8, 9.2, 6.8, 13, 6.8);
+    ctx.bezierCurveTo(15.3, 6.8, 17.2, 8, 18, 9.7);
+    ctx.bezierCurveTo(18.8, 8, 20.7, 6.8, 23, 6.8);
+    ctx.bezierCurveTo(26.8, 6.8, 30, 9.8, 30, 13.8);
+    ctx.bezierCurveTo(30, 22.8, 18, 30.5, 18, 30.5);
     ctx.closePath();
     ctx.fill();
 
     ctx.shadowBlur = 0;
-    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.fillStyle = 'rgba(253, 164, 175, 0.72)';
     ctx.beginPath();
-    ctx.ellipse(-34, -38, 18, 10, -0.5, 0, Math.PI * 2);
+    ctx.arc(12.5, 12, 2.2, 0, Math.PI * 2);
     ctx.fill();
   } else if (icon === 'scales') {
-    // Litigation: warm-orange glowing Scales of Justice
-    ctx.lineWidth = 14;
+    // Litigation warm-orange Scales of Justice matching Dev's DomainEmblem
+    ctx.strokeStyle = '#EA580C';
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(0, -82);
-    ctx.lineTo(0, 74);
-    ctx.moveTo(-42, 74);
-    ctx.lineTo(42, 74);
+    ctx.moveTo(18, 6);
+    ctx.lineTo(18, 30);
+    ctx.moveTo(11.5, 30);
+    ctx.lineTo(24.5, 30);
     ctx.stroke();
 
-    // Top balance beam
-    ctx.lineWidth = 15;
+    ctx.strokeStyle = '#FB923C';
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.moveTo(-72, -48);
-    ctx.lineTo(72, -48);
+    ctx.moveTo(7, 11.5);
+    ctx.lineTo(29, 11.5);
     ctx.stroke();
 
-    // Fulcrum crown highlight
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#fff7ed';
+    ctx.fillStyle = '#FDBA74';
     ctx.beginPath();
-    ctx.arc(0, -48, 10, 0, Math.PI * 2);
+    ctx.arc(18, 11.5, 2.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Left & right suspension lines + bowls
-    ctx.shadowColor = accentHex;
-    ctx.shadowBlur = 18;
-    ctx.strokeStyle = grad;
-    ctx.fillStyle = grad;
-    ctx.lineWidth = 7;
-
-    for (const side of [-58, 58]) {
-      ctx.beginPath();
-      ctx.moveTo(side, -48);
-      ctx.lineTo(side - 26, 12);
-      ctx.lineTo(side + 26, 12);
-      ctx.closePath();
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(side, 12, 26, 0, Math.PI, false);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else {
-    // Health: vibrant violet shield with crisp white medical cross
+    ctx.strokeStyle = '#FB923C';
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(0, -82);
-    ctx.lineTo(74, -52);
-    ctx.lineTo(74, 6);
-    ctx.bezierCurveTo(74, 58, 0, 86, 0, 86);
-    ctx.bezierCurveTo(0, 86, -74, 58, -74, 6);
-    ctx.lineTo(-74, -52);
+    ctx.moveTo(8.5, 11.5);
+    ctx.lineTo(5.2, 20.5);
+    ctx.lineTo(11.8, 20.5);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(27.5, 11.5);
+    ctx.lineTo(24.2, 20.5);
+    ctx.lineTo(30.8, 20.5);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.fillStyle = '#EA580C';
+    ctx.beginPath();
+    ctx.moveTo(4.2, 20.5);
+    ctx.bezierCurveTo(4.6, 23.4, 6.4, 24.8, 8.5, 24.8);
+    ctx.bezierCurveTo(10.6, 24.8, 12.4, 23.4, 12.8, 20.5);
     ctx.closePath();
     ctx.fill();
 
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.roundRect(-11, -34, 22, 68, 6);
+    ctx.moveTo(23.2, 20.5);
+    ctx.bezierCurveTo(23.6, 23.4, 25.4, 24.8, 27.5, 24.8);
+    ctx.bezierCurveTo(29.6, 24.8, 31.4, 23.4, 31.8, 20.5);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Health rounded violet badge with crisp white medical cross matching Dev's DomainEmblem
+    ctx.fillStyle = '#8B5CF6';
+    ctx.beginPath();
+    ctx.roundRect(4, 4, 28, 28, 9);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.roundRect(15.25, 9.5, 5.5, 17, 1.8);
     ctx.fill();
     ctx.beginPath();
-    ctx.roundRect(-34, -11, 68, 22, 6);
+    ctx.roundRect(9.5, 15.25, 17, 5.5, 1.8);
     ctx.fill();
   }
   ctx.restore();
@@ -385,20 +385,13 @@ function drawGhostHaloCanvas(): THREE.CanvasTexture {
 
 function TopicBackdropIcon({
   icon,
-  color,
   className,
 }: {
   icon: EventCardIconType;
-  color: string;
+  color?: string;
   className?: string;
 }) {
-  const style = { color };
-  if (icon === 'briefcase') return <Briefcase className={className} style={style} strokeWidth={1.5} />;
-  if (icon === 'layers') return <Home className={className} style={style} strokeWidth={1.5} />;
-  if (icon === 'coins') return <DollarSign className={className} style={style} strokeWidth={1.7} />;
-  if (icon === 'heart') return <Heart className={className} style={style} strokeWidth={1.5} />;
-  if (icon === 'scales') return <Scale className={className} style={style} strokeWidth={1.5} />;
-  return <Shield className={className} style={style} strokeWidth={1.5} />;
+  return <EventCategoryEmblem icon={icon} className={className} />;
 }
 
 function drawBucketLabelCanvas(
@@ -413,7 +406,7 @@ function drawBucketLabelCanvas(
 ): THREE.CanvasTexture {
   const count = reportsInBucket.length;
   const width = 640;
-  const height = 420;
+  const height = 500;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -425,13 +418,13 @@ function drawBucketLabelCanvas(
 
   const isFull = count >= BUCKET_CAPACITY;
   ctx.shadowColor = isFull
-    ? 'rgba(251, 191, 36, 0.9)'
+    ? 'rgba(251, 191, 36, 0.88)'
     : isHovered || isInspected
-      ? 'rgba(125, 211, 252, 0.95)'
+      ? 'rgba(125, 211, 252, 0.92)'
       : isActive
-        ? 'rgba(56, 189, 248, 0.85)'
-        : 'rgba(14, 165, 233, 0.55)';
-  ctx.shadowBlur = isHovered || isInspected || isFull ? 22 : 14;
+        ? 'rgba(56, 189, 248, 0.8)'
+        : 'rgba(14, 165, 233, 0.45)';
+  ctx.shadowBlur = isHovered || isInspected || isFull ? 20 : 12;
 
   if (isInspected) {
     // Minimal glowing top rim title when bucket is expanded so interior balls remain clearly visible
@@ -450,17 +443,17 @@ function drawBucketLabelCanvas(
     ctx.strokeStyle = 'rgba(4, 12, 28, 0.82)';
     const headerTitle = `${shortMonth.toUpperCase()} ${year} · ${isFull ? `FULL ${BUCKET_CAPACITY}/${BUCKET_CAPACITY}` : `${count}/${BUCKET_CAPACITY}`}`;
     ctx.font = '800 44px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.strokeText(headerTitle, width / 2, 54);
+    ctx.strokeText(headerTitle, width / 2, 52);
     ctx.fillStyle = isFull ? '#fef3c7' : '#ffffff';
-    ctx.fillText(headerTitle, width / 2, 54);
+    ctx.fillText(headerTitle, width / 2, 52);
 
     if (count === 0) {
       ctx.font = '700 28px "Plus Jakarta Sans", system-ui, sans-serif';
       ctx.fillStyle = '#bae6fd';
-      ctx.strokeText('Drop here for first report', width / 2, height / 2 + 24);
-      ctx.fillText('Drop here for first report', width / 2, height / 2 + 24);
+      ctx.strokeText('Drop here for first report', width / 2, height / 2 + 10);
+      ctx.fillText('Drop here for first report', width / 2, height / 2 + 10);
     } else {
-      // Enlarged glowing pills showing whatever existing reports live inside this bucket
+      // Enlarged glowing pills showing whatever existing reports live inside this transparent bucket
       const visible = reportsInBucket.slice(0, 6);
       const useTwoCols = visible.length > 3;
       const cols = useTwoCols ? 2 : 1;
@@ -490,13 +483,11 @@ function drawBucketLabelCanvas(
         ctx.fill();
         ctx.stroke();
 
-        // Glowing domain dot
         ctx.fillStyle = entry.accentHex;
         ctx.beginPath();
         ctx.arc(px + 24, py + pillH / 2, 9, 0, Math.PI * 2);
         ctx.fill();
 
-        // Domain + Report meaning snippet + Provider badge
         const provTag = entry.provider === 'fable' ? 'F' : 'G';
         ctx.textAlign = 'left';
         ctx.font = `700 ${useTwoCols ? 22 : 25}px "Plus Jakarta Sans", system-ui, sans-serif`;
@@ -514,90 +505,194 @@ function drawBucketLabelCanvas(
       }
 
       if (count > visible.length) {
-        const extraY = startY + rows * (pillH + gapY) + 14;
+        const extraY = startY + rows * (pillH + gapY) + 18;
         ctx.font = '700 22px "JetBrains Mono", monospace';
         ctx.fillStyle = '#bae6fd';
         ctx.fillText(`+${count - visible.length} more inside`, width / 2, extraY);
       }
     }
   } else {
-    // Sleek frosted glass lens plaque inside the shallow Sculptural Crystal Bowl
     const monthYearText = `${shortMonth} ${year}`;
     const countText = isFull
       ? `FULL · ${BUCKET_CAPACITY}/${BUCKET_CAPACITY}`
       : `${count}/${BUCKET_CAPACITY}`;
 
-    const plaqueW = 356;
-    const plaqueH = 148;
-    const plaqueX = (width - plaqueW) / 2;
-    const plaqueY = height / 2 - 92;
+    if (count === 0) {
+      // Clean Dev-style frosted glass plaque centered inside the transparent bucket
+      const plaqueW = 368;
+      const plaqueH = 152;
+      const plaqueX = (width - plaqueW) / 2;
+      const plaqueY = height / 2 - 76;
 
-    ctx.save();
-    ctx.shadowBlur = 18;
-    ctx.shadowColor = isDarkTheme ? 'rgba(2, 6, 23, 0.45)' : 'rgba(14, 165, 233, 0.16)';
-    const plaqueGrad = ctx.createLinearGradient(plaqueX, plaqueY, plaqueX + plaqueW, plaqueY + plaqueH);
-    if (isDarkTheme) {
-      plaqueGrad.addColorStop(0, isHovered || isActive ? 'rgba(56, 189, 248, 0.24)' : 'rgba(255, 255, 255, 0.14)');
-      plaqueGrad.addColorStop(1, 'rgba(15, 23, 42, 0.34)');
-      ctx.strokeStyle = isFull ? 'rgba(253, 230, 138, 0.68)' : isActive ? 'rgba(125, 211, 252, 0.72)' : 'rgba(255, 255, 255, 0.28)';
+      ctx.save();
+      ctx.shadowBlur = 18;
+      ctx.shadowColor = isDarkTheme ? 'rgba(2, 6, 23, 0.45)' : 'rgba(14, 165, 233, 0.16)';
+      const plaqueGrad = ctx.createLinearGradient(plaqueX, plaqueY, plaqueX + plaqueW, plaqueY + plaqueH);
+      if (isDarkTheme) {
+        plaqueGrad.addColorStop(0, isActive ? 'rgba(56, 189, 248, 0.24)' : 'rgba(255, 255, 255, 0.13)');
+        plaqueGrad.addColorStop(1, 'rgba(15, 23, 42, 0.32)');
+        ctx.strokeStyle = isActive ? 'rgba(125, 211, 252, 0.72)' : 'rgba(255, 255, 255, 0.28)';
+      } else {
+        plaqueGrad.addColorStop(0, 'rgba(255, 255, 255, 0.80)');
+        plaqueGrad.addColorStop(1, 'rgba(224, 242, 254, 0.56)');
+        ctx.strokeStyle = isActive ? 'rgba(14, 165, 233, 0.65)' : 'rgba(255, 255, 255, 0.92)';
+      }
+      ctx.fillStyle = plaqueGrad;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.roundRect(plaqueX, plaqueY, plaqueW, plaqueH, 38);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.lineJoin = 'round';
+      if (isDarkTheme) {
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = 'rgba(4, 12, 28, 0.68)';
+        ctx.font = '700 66px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.strokeText(monthYearText, width / 2, height / 2 - 22);
+        ctx.fillStyle = isActive ? '#ffffff' : '#f0f9ff';
+        ctx.fillText(monthYearText, width / 2, height / 2 - 22);
+
+        ctx.lineWidth = 5;
+        ctx.font = '600 40px "JetBrains Mono", monospace';
+        ctx.strokeText(countText, width / 2, height / 2 + 40);
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.8)';
+        ctx.fillText(countText, width / 2, height / 2 + 40);
+      } else {
+        ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
+        ctx.shadowBlur = 8;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.font = '700 66px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.strokeText(monthYearText, width / 2, height / 2 - 22);
+        ctx.fillStyle = isActive ? '#0369a1' : '#0f172a';
+        ctx.fillText(monthYearText, width / 2, height / 2 - 22);
+
+        ctx.lineWidth = 4;
+        ctx.font = '600 40px "JetBrains Mono", monospace';
+        ctx.strokeText(countText, width / 2, height / 2 + 40);
+        ctx.fillStyle = '#475569';
+        ctx.fillText(countText, width / 2, height / 2 + 40);
+      }
     } else {
-      plaqueGrad.addColorStop(0, 'rgba(255, 255, 255, 0.78)');
-      plaqueGrad.addColorStop(1, 'rgba(224, 242, 254, 0.56)');
-      ctx.strokeStyle = isFull ? 'rgba(245, 158, 11, 0.65)' : isActive ? 'rgba(14, 165, 233, 0.65)' : 'rgba(255, 255, 255, 0.92)';
-    }
-    ctx.fillStyle = plaqueGrad;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.roundRect(plaqueX, plaqueY, plaqueW, plaqueH, 38);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+      // Bucket contains reports: show crisp Month/Count header AND visibly render the reports inside the transparent bucket!
+      const headerW = 396;
+      const headerH = 104;
+      const headerX = (width - headerW) / 2;
+      const headerY = 34;
 
-    ctx.lineJoin = 'round';
-    if (isDarkTheme) {
-      ctx.lineWidth = 7;
-      ctx.strokeStyle = 'rgba(4, 12, 28, 0.68)';
-      ctx.font = '700 66px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.strokeText(monthYearText, width / 2, height / 2 - 42);
-      ctx.fillStyle = isFull
-        ? '#fef3c7'
-        : isActive
-          ? '#ffffff'
-          : '#f0f9ff';
-      ctx.fillText(monthYearText, width / 2, height / 2 - 42);
+      ctx.save();
+      ctx.shadowBlur = 14;
+      ctx.shadowColor = isDarkTheme ? 'rgba(2, 6, 23, 0.45)' : 'rgba(14, 165, 233, 0.16)';
+      const plaqueGrad = ctx.createLinearGradient(headerX, headerY, headerX + headerW, headerY + headerH);
+      if (isDarkTheme) {
+        plaqueGrad.addColorStop(0, isActive ? 'rgba(56, 189, 248, 0.28)' : 'rgba(255, 255, 255, 0.15)');
+        plaqueGrad.addColorStop(1, 'rgba(15, 23, 42, 0.42)');
+        ctx.strokeStyle = isFull ? 'rgba(253, 230, 138, 0.72)' : isActive ? 'rgba(125, 211, 252, 0.76)' : 'rgba(255, 255, 255, 0.30)';
+      } else {
+        plaqueGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+        plaqueGrad.addColorStop(1, 'rgba(224, 242, 254, 0.65)');
+        ctx.strokeStyle = isFull ? 'rgba(245, 158, 11, 0.7)' : isActive ? 'rgba(14, 165, 233, 0.7)' : 'rgba(255, 255, 255, 0.95)';
+      }
+      ctx.fillStyle = plaqueGrad;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(headerX, headerY, headerW, headerH, 28);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
 
-      ctx.lineWidth = 5;
-      ctx.font = '600 40px "JetBrains Mono", monospace';
-      ctx.strokeText(countText, width / 2, height / 2 + 20);
-      ctx.fillStyle = isFull
-        ? '#fde68a'
-        : count > 0
-          ? '#bae6fd'
-          : 'rgba(224, 242, 254, 0.8)';
-      ctx.fillText(countText, width / 2, height / 2 + 20);
-    } else {
-      ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
-      ctx.shadowBlur = 8;
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.font = '700 66px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.strokeText(monthYearText, width / 2, height / 2 - 42);
-      ctx.fillStyle = isFull
-        ? '#b45309'
-        : isActive
-          ? '#0369a1'
-          : '#0f172a';
-      ctx.fillText(monthYearText, width / 2, height / 2 - 42);
+      ctx.lineJoin = 'round';
+      if (isDarkTheme) {
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = 'rgba(4, 12, 28, 0.72)';
+        ctx.font = '700 48px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.strokeText(monthYearText, width / 2, headerY + 38);
+        ctx.fillStyle = isFull ? '#fef3c7' : '#ffffff';
+        ctx.fillText(monthYearText, width / 2, headerY + 38);
 
-      ctx.lineWidth = 4;
-      ctx.font = '600 40px "JetBrains Mono", monospace';
-      ctx.strokeText(countText, width / 2, height / 2 + 20);
-      ctx.fillStyle = isFull
-        ? '#d97706'
-        : count > 0
-          ? '#0284c7'
-          : '#475569';
-      ctx.fillText(countText, width / 2, height / 2 + 20);
+        ctx.lineWidth = 4;
+        ctx.font = '700 28px "JetBrains Mono", monospace';
+        ctx.strokeText(countText, width / 2, headerY + 80);
+        ctx.fillStyle = isFull ? '#fde68a' : '#bae6fd';
+        ctx.fillText(countText, width / 2, headerY + 80);
+      } else {
+        ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
+        ctx.shadowBlur = 6;
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.font = '700 48px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.strokeText(monthYearText, width / 2, headerY + 38);
+        ctx.fillStyle = isFull ? '#b45309' : isActive ? '#0369a1' : '#0f172a';
+        ctx.fillText(monthYearText, width / 2, headerY + 38);
+
+        ctx.lineWidth = 3;
+        ctx.font = '700 28px "JetBrains Mono", monospace';
+        ctx.strokeText(countText, width / 2, headerY + 80);
+        ctx.fillStyle = isFull ? '#d97706' : '#0284c7';
+        ctx.fillText(countText, width / 2, headerY + 80);
+      }
+
+      // Compact inner report chips clearly displayed inside the transparent bucket wall
+      const visiblePreview = reportsInBucket.slice(0, 3);
+      const pillW = 472;
+      const pillH = 54;
+      const startY = 156;
+      const gapY = 12;
+
+      for (let i = 0; i < visiblePreview.length; i += 1) {
+        const entry = visiblePreview[i];
+        const px = (width - pillW) / 2;
+        const py = startY + i * (pillH + gapY);
+
+        ctx.save();
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = isDarkTheme ? 'rgba(2, 6, 23, 0.55)' : 'rgba(15, 23, 42, 0.14)';
+        ctx.fillStyle = isDarkTheme ? 'rgba(9, 20, 42, 0.78)' : 'rgba(255, 255, 255, 0.88)';
+        ctx.strokeStyle = entry.accentHex;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pillW, pillH, 16);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = entry.accentHex;
+        ctx.beginPath();
+        ctx.arc(px + 24, py + pillH / 2, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        const provTag = entry.provider === 'fable' ? 'F' : 'G';
+        ctx.textAlign = 'left';
+        ctx.font = '700 23px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillStyle = isDarkTheme ? '#f8fafc' : '#0f172a';
+        const labelStr = `${entry.domainLabel}: ${entry.shortSummary}`;
+        ctx.fillText(labelStr, px + 44, py + pillH / 2 + 1, pillW - 92);
+
+        ctx.textAlign = 'right';
+        ctx.font = '800 20px "JetBrains Mono", monospace';
+        ctx.fillStyle =
+          entry.provider === 'fable'
+            ? isDarkTheme
+              ? '#fde68a'
+              : '#b45309'
+            : isDarkTheme
+              ? '#7dd3fc'
+              : '#0369a1';
+        ctx.fillText(provTag, px + pillW - 16, py + pillH / 2 + 1);
+        ctx.restore();
+      }
+
+      if (count > visiblePreview.length) {
+        const moreY = startY + visiblePreview.length * (pillH + gapY) + 14;
+        ctx.save();
+        ctx.shadowBlur = 0;
+        ctx.font = '700 22px "JetBrains Mono", monospace';
+        ctx.fillStyle = isDarkTheme ? '#bae6fd' : '#0369a1';
+        ctx.fillText(`+${count - visiblePreview.length} more inside`, width / 2, moreY);
+        ctx.restore();
+      }
     }
   }
 
@@ -1113,43 +1208,58 @@ export function ProductionStage1Three({
     scene.add(lakeFrontMesh);
     disposables.push(lakePlaneGeo, lakeBackMat, lakeFrontMat);
 
-    // 6 Wide, Shallow Sculptural Crystal Bowls arched gracefully above the 6 jumping domain icons
+    // 6 Large Transparent Open-Top Glass Buckets (matching Dev's tapered bucket design) arched above the 6 jumping domain icons
     const bucketSlots: Array<{ x: number; y: number; z: number }> = [
-      { x: -6.18, y: 1.18, z: -0.34 },
-      { x: -3.72, y: 1.92, z: -0.18 },
-      { x: -1.24, y: 2.38, z: -0.04 },
-      { x: 1.24, y: 2.38, z: -0.04 },
-      { x: 3.72, y: 1.92, z: -0.18 },
-      { x: 6.18, y: 1.18, z: -0.34 },
+      { x: -6.18, y: 1.26, z: -0.34 },
+      { x: -3.72, y: 1.98, z: -0.18 },
+      { x: -1.24, y: 2.42, z: -0.04 },
+      { x: 1.24, y: 2.42, z: -0.04 },
+      { x: 3.72, y: 1.98, z: -0.18 },
+      { x: 6.18, y: 1.26, z: -0.34 },
     ];
 
-    const BOWL_TILT_X = 0.38;
-    const BOWL_RIM_RADIUS = 1.2;
-    const BOWL_BASE_RADIUS = 0.68;
+    const BUCKET_TILT_X = 0.24;
+    const BUCKET_RIM_RADIUS = 1.14;
+    const BUCKET_BASE_RADIUS = 0.72;
 
-    // Smooth blown-glass dish profile via LatheGeometry (shallow curved optical bowl)
-    const bowlProfilePoints: THREE.Vector2[] = [
-      new THREE.Vector2(0.0, -0.35),
-      new THREE.Vector2(0.32, -0.345),
-      new THREE.Vector2(0.58, -0.31),
-      new THREE.Vector2(0.82, -0.22),
-      new THREE.Vector2(1.0, -0.07),
-      new THREE.Vector2(1.13, 0.14),
-      new THREE.Vector2(1.2, 0.34),
-      new THREE.Vector2(1.22, 0.365),
-      new THREE.Vector2(1.185, 0.37),
+    // Straight-tapered open-top bucket vessel via LatheGeometry (tall, substantial, clearly transparent)
+    const bucketProfilePoints: THREE.Vector2[] = [
+      new THREE.Vector2(0.0, -0.80),
+      new THREE.Vector2(0.60, -0.80),
+      new THREE.Vector2(0.70, -0.775),
+      new THREE.Vector2(0.735, -0.71),
+      new THREE.Vector2(1.11, 0.73),
+      new THREE.Vector2(1.155, 0.79),
+      new THREE.Vector2(1.14, 0.815),
+      new THREE.Vector2(1.09, 0.795),
     ];
-    const bucketWallGeo = new THREE.LatheGeometry(bowlProfilePoints, 56);
-    const bucketRimGeo = new THREE.TorusGeometry(BOWL_RIM_RADIUS, 0.036, 18, 64);
-    const bucketFootGeo = new THREE.TorusGeometry(BOWL_BASE_RADIUS, 0.02, 14, 48);
-    const bucketLiquidGeo = new THREE.CircleGeometry(0.84, 40);
-    const bucketInnerTextGeo = new THREE.PlaneGeometry(1.76, 0.96);
-    const lidCapGeo = new THREE.CircleGeometry(BOWL_RIM_RADIUS - 0.02, 48);
-    const lidRimGeo = new THREE.TorusGeometry(BOWL_RIM_RADIUS - 0.01, 0.032, 16, 56);
-    const miniBallGeo = new THREE.SphereGeometry(0.118, 24, 24);
+    // Inner conforming liquid-fill shell matching the exact bucket taper
+    const liquidShellPoints: THREE.Vector2[] = [
+      new THREE.Vector2(0.0, -0.77),
+      new THREE.Vector2(0.68, -0.77),
+      new THREE.Vector2(0.715, -0.69),
+      new THREE.Vector2(1.06, 0.66),
+    ];
+
+    const bucketWallGeo = new THREE.LatheGeometry(bucketProfilePoints, 56);
+    const bucketLiquidShellGeo = new THREE.LatheGeometry(liquidShellPoints, 48);
+    const bucketMouthGeo = new THREE.CircleGeometry(BUCKET_RIM_RADIUS - 0.03, 48);
+    const bucketRimGeo = new THREE.TorusGeometry(BUCKET_RIM_RADIUS, 0.038, 18, 64);
+    const bucketInnerRimGeo = new THREE.TorusGeometry(BUCKET_RIM_RADIUS - 0.13, 0.015, 12, 56);
+    const bucketRibGeo = new THREE.CylinderGeometry(0.016, 0.012, 1.32, 10);
+    const bucketFootGeo = new THREE.TorusGeometry(BUCKET_BASE_RADIUS, 0.026, 14, 48);
+    const bucketLiquidGeo = new THREE.CircleGeometry(1.0, 40);
+    const bucketInnerTextGeo = new THREE.PlaneGeometry(1.76, 1.36);
+    const lidCapGeo = new THREE.CircleGeometry(BUCKET_RIM_RADIUS - 0.02, 48);
+    const lidRimGeo = new THREE.TorusGeometry(BUCKET_RIM_RADIUS - 0.01, 0.032, 16, 56);
+    const miniBallGeo = new THREE.SphereGeometry(0.112, 22, 22);
     disposables.push(
       bucketWallGeo,
+      bucketLiquidShellGeo,
+      bucketMouthGeo,
       bucketRimGeo,
+      bucketInnerRimGeo,
+      bucketRibGeo,
       bucketFootGeo,
       bucketLiquidGeo,
       bucketInnerTextGeo,
@@ -1158,20 +1268,43 @@ export function ProductionStage1Three({
       miniBallGeo,
     );
 
-    // 12 staggered glossy pearl slots nestled naturally along the shallow curved crystal dish floor
+    const liquidShellVert = /* glsl */ `
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `;
+    const liquidShellFrag = /* glsl */ `
+      uniform float uFillY;
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uColor;
+      varying vec3 vLocalPos;
+      void main() {
+        float wave = sin(vLocalPos.x * 5.0 + uTime * 2.2) * 0.022 + cos(vLocalPos.z * 4.5 - uTime * 1.8) * 0.018;
+        float topY = uFillY + wave;
+        if (vLocalPos.y > topY) discard;
+        float grad = smoothstep(-0.78, topY, vLocalPos.y);
+        float alpha = uOpacity * (0.45 + 0.55 * grad);
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `;
+
+    // 12 staggered glossy report pearls resting inside the lower transparent bucket cavity
     const BALL_LOCAL_OFFSETS: Array<{ x: number; y: number; z: number }> = [
-      { x: -0.52, y: -0.20, z: 0.44 },
-      { x: -0.26, y: -0.23, z: 0.54 },
-      { x: 0.0, y: -0.24, z: 0.57 },
-      { x: 0.26, y: -0.23, z: 0.54 },
-      { x: 0.52, y: -0.20, z: 0.44 },
-      { x: -0.44, y: -0.22, z: 0.18 },
-      { x: -0.15, y: -0.25, z: 0.26 },
-      { x: 0.15, y: -0.25, z: 0.26 },
-      { x: 0.44, y: -0.22, z: 0.18 },
-      { x: -0.28, y: -0.22, z: -0.06 },
-      { x: 0.0, y: -0.24, z: -0.04 },
-      { x: 0.28, y: -0.22, z: -0.06 },
+      { x: -0.44, y: -0.58, z: 0.34 },
+      { x: -0.22, y: -0.60, z: 0.44 },
+      { x: 0.0, y: -0.61, z: 0.47 },
+      { x: 0.22, y: -0.60, z: 0.44 },
+      { x: 0.44, y: -0.58, z: 0.34 },
+      { x: -0.36, y: -0.44, z: 0.14 },
+      { x: -0.12, y: -0.46, z: 0.22 },
+      { x: 0.12, y: -0.46, z: 0.22 },
+      { x: 0.36, y: -0.44, z: 0.14 },
+      { x: -0.24, y: -0.30, z: -0.04 },
+      { x: 0.0, y: -0.31, z: -0.02 },
+      { x: 0.24, y: -0.30, z: -0.04 },
     ];
 
     interface BucketEntry {
@@ -1180,9 +1313,14 @@ export function ProductionStage1Three({
       basePos: THREE.Vector3;
       wallMat: THREE.MeshPhysicalMaterial;
       rimMat: THREE.MeshStandardMaterial;
+      innerRimMat: THREE.MeshBasicMaterial;
+      mouthMat: THREE.MeshBasicMaterial;
+      ribMat: THREE.MeshBasicMaterial;
       footMat: THREE.MeshStandardMaterial;
+      liquidShellMat: THREE.ShaderMaterial;
       liquidMesh: THREE.Mesh;
       liquidMat: THREE.MeshBasicMaterial;
+      liquidTopY: number;
       badgeMat: THREE.MeshBasicMaterial;
       sealLidGroup: THREE.Group;
       sealLidMat: THREE.MeshPhysicalMaterial;
@@ -1202,9 +1340,9 @@ export function ProductionStage1Three({
       demoSwellLerp: number;
     }
 
-    const hitSphereGeo = new THREE.SphereGeometry(1.28, 16, 16);
+    const hitCylinderGeo = new THREE.CylinderGeometry(1.22, 0.88, 1.82, 16);
     const invisibleHitMat = new THREE.MeshBasicMaterial({ visible: false });
-    disposables.push(hitSphereGeo, invisibleHitMat);
+    disposables.push(hitCylinderGeo, invisibleHitMat);
 
     const bucketEntries: BucketEntry[] = stageQuickMonths.map((monthItem, idx) => {
       const slot = bucketSlots[idx];
@@ -1212,47 +1350,60 @@ export function ProductionStage1Three({
       const basePos = new THREE.Vector3(slot.x, slot.y, slot.z);
       group.position.copy(basePos);
 
-      // Shared tilted dish pivot so bowl glass, rim, base ring, pearls, and seal lid align cleanly
-      const dishPivot = new THREE.Group();
-      dishPivot.rotation.x = BOWL_TILT_X;
-      group.add(dishPivot);
+      // Shared tilted bucket pivot so glass bucket, glowing rim, base ring, liquid, pearls, and seal lid align cleanly
+      const bucketPivot = new THREE.Group();
+      bucketPivot.rotation.x = BUCKET_TILT_X;
+      group.add(bucketPivot);
 
       const wallMat = new THREE.MeshPhysicalMaterial({
         color: 0xbae6fd,
         metalness: 0.04,
-        roughness: 0.06,
+        roughness: 0.05,
         clearcoat: 1.0,
         clearcoatRoughness: 0.03,
-        iridescence: 0.55,
+        iridescence: 0.48,
         iridescenceIOR: 1.33,
-        sheen: 0.65,
+        sheen: 0.55,
         sheenRoughness: 0.25,
         sheenColor: new THREE.Color(0xe0f2fe),
         ior: 1.48,
         reflectivity: 0.95,
         envMapIntensity: 1.85,
         transparent: true,
-        opacity: 0.3,
+        opacity: 0.25,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
       const wallMesh = new THREE.Mesh(bucketWallGeo, wallMat);
       wallMesh.renderOrder = 4;
-      dishPivot.add(wallMesh);
+      bucketPivot.add(wallMesh);
+
+      const mouthMat = new THREE.MeshBasicMaterial({
+        color: 0x0c4a6e,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mouthMesh = new THREE.Mesh(bucketMouthGeo, mouthMat);
+      mouthMesh.rotation.x = -Math.PI / 2;
+      mouthMesh.position.y = 0.785;
+      mouthMesh.renderOrder = 1;
+      bucketPivot.add(mouthMesh);
 
       const footMat = new THREE.MeshStandardMaterial({
         color: 0x7dd3fc,
         emissive: 0x0369a1,
-        emissiveIntensity: 0.45,
-        metalness: 0.78,
+        emissiveIntensity: 0.48,
+        metalness: 0.76,
         roughness: 0.16,
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.72,
       });
       const footMesh = new THREE.Mesh(bucketFootGeo, footMat);
       footMesh.rotation.x = Math.PI / 2;
-      footMesh.position.y = -0.32;
-      dishPivot.add(footMesh);
+      footMesh.position.y = -0.78;
+      bucketPivot.add(footMesh);
 
       const rimMat = new THREE.MeshStandardMaterial({
         color: 0xe0f2fe,
@@ -1263,23 +1414,66 @@ export function ProductionStage1Three({
       });
       const rimMesh = new THREE.Mesh(bucketRimGeo, rimMat);
       rimMesh.rotation.x = Math.PI / 2;
-      rimMesh.position.y = 0.355;
-      dishPivot.add(rimMesh);
+      rimMesh.position.y = 0.80;
+      bucketPivot.add(rimMesh);
+
+      const innerRimMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      });
+      const innerRimMesh = new THREE.Mesh(bucketInnerRimGeo, innerRimMat);
+      innerRimMesh.rotation.x = Math.PI / 2;
+      innerRimMesh.position.y = 0.788;
+      innerRimMesh.renderOrder = 5;
+      bucketPivot.add(innerRimMesh);
+
+      const ribMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      });
+      const ribMesh = new THREE.Mesh(bucketRibGeo, ribMat);
+      ribMesh.position.set(-0.74, -0.02, 0.56);
+      ribMesh.rotation.z = -0.21;
+      ribMesh.rotation.x = 0.16;
+      ribMesh.renderOrder = 5;
+      bucketPivot.add(ribMesh);
+
+      const liquidShellMat = new THREE.ShaderMaterial({
+        vertexShader: liquidShellVert,
+        fragmentShader: liquidShellFrag,
+        uniforms: {
+          uFillY: { value: -0.46 },
+          uTime: { value: 0 },
+          uOpacity: { value: 0.18 },
+          uColor: { value: new THREE.Color(0x38bdf8) },
+        },
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const liquidShellMesh = new THREE.Mesh(bucketLiquidShellGeo, liquidShellMat);
+      liquidShellMesh.renderOrder = 2;
+      bucketPivot.add(liquidShellMesh);
 
       const liquidMat = new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.2,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
       const liquidMesh = new THREE.Mesh(bucketLiquidGeo, liquidMat);
       liquidMesh.rotation.x = -Math.PI / 2;
-      liquidMesh.position.y = -0.24;
+      liquidMesh.position.y = -0.46;
+      liquidMesh.scale.setScalar(0.76);
       liquidMesh.renderOrder = 2;
-      dishPivot.add(liquidMesh);
+      bucketPivot.add(liquidMesh);
 
-      // 12 pre-allocated glossy domain pearls resting inside the curved crystal dish
+      // 12 pre-allocated glossy domain pearls resting inside the transparent bucket
       const reportBalls = BALL_LOCAL_OFFSETS.map((offset) => {
         const mat = new THREE.MeshPhysicalMaterial({
           color: 0x38bdf8,
@@ -1294,14 +1488,14 @@ export function ProductionStage1Three({
         mesh.position.set(offset.x, offset.y, offset.z);
         mesh.visible = false;
         mesh.renderOrder = 3;
-        dishPivot.add(mesh);
+        bucketPivot.add(mesh);
         disposables.push(mat);
         return { mesh, mat, baseOffset: offset };
       });
 
-      // Flush golden crystal seal settles gently over the bowl rim ONLY at 12/12 reports
+      // Flush golden crystal seal settles gently over the bucket rim ONLY at 12/12 reports
       const sealLidGroup = new THREE.Group();
-      sealLidGroup.position.set(0, 0.36, 0);
+      sealLidGroup.position.set(0, 0.80, 0);
       sealLidGroup.visible = false;
 
       const sealLidMat = new THREE.MeshPhysicalMaterial({
@@ -1328,7 +1522,7 @@ export function ProductionStage1Three({
       const sealRimMesh = new THREE.Mesh(lidRimGeo, sealRimMat);
       sealRimMesh.rotation.x = Math.PI / 2;
       sealLidGroup.add(sealCapMesh, sealRimMesh);
-      dishPivot.add(sealLidGroup);
+      bucketPivot.add(sealLidGroup);
       disposables.push(sealLidMat, sealRimMat);
 
       const initialTex = drawBucketLabelCanvas(
@@ -1348,17 +1542,27 @@ export function ProductionStage1Three({
         side: THREE.DoubleSide,
       });
       const badgeMesh = new THREE.Mesh(bucketInnerTextGeo, badgeMat);
-      badgeMesh.position.set(0, 0.11, 0.18);
-      badgeMesh.rotation.x = 0.1;
-      badgeMesh.renderOrder = 5;
+      badgeMesh.position.set(0, 0.08, 0.22);
+      badgeMesh.rotation.x = 0.08;
+      badgeMesh.renderOrder = 6;
       group.add(badgeMesh);
 
-      const hitMesh = new THREE.Mesh(hitSphereGeo, invisibleHitMat);
+      const hitMesh = new THREE.Mesh(hitCylinderGeo, invisibleHitMat);
       hitMesh.userData = { bucketKey: monthItem.key };
       group.add(hitMesh);
 
       scene.add(group);
-      disposables.push(wallMat, rimMat, footMat, liquidMat, badgeMat);
+      disposables.push(
+        wallMat,
+        rimMat,
+        innerRimMat,
+        mouthMat,
+        ribMat,
+        footMat,
+        liquidShellMat,
+        liquidMat,
+        badgeMat,
+      );
 
       return {
         monthItem,
@@ -1366,9 +1570,14 @@ export function ProductionStage1Three({
         basePos,
         wallMat,
         rimMat,
+        innerRimMat,
+        mouthMat,
+        ribMat,
         footMat,
+        liquidShellMat,
         liquidMesh,
         liquidMat,
+        liquidTopY: -0.46,
         badgeMat,
         sealLidGroup,
         sealLidMat,
@@ -1582,7 +1791,7 @@ export function ProductionStage1Three({
       blending: THREE.AdditiveBlending,
     });
     const dropRippleMesh = new THREE.Mesh(dropRippleGeo, dropRippleMat);
-    dropRippleMesh.rotation.x = Math.PI / 2 + BOWL_TILT_X;
+    dropRippleMesh.rotation.x = Math.PI / 2 + BUCKET_TILT_X;
     dropRippleMesh.visible = false;
     dropRippleMesh.renderOrder = 7;
     scene.add(dropRippleMesh);
@@ -2060,8 +2269,8 @@ export function ProductionStage1Three({
         demoPhaseElapsed += dt;
         const srcOrb = orbEntries[demoOrbIdx];
         const dstBucket = bucketEntries[demoTargetBucketIdx];
-        const dstY = dstBucket.basePos.y + 0.56;
-        const dstZ = dstBucket.basePos.z + 0.65;
+        const dstY = dstBucket.basePos.y + 1.08;
+        const dstZ = dstBucket.basePos.z + 0.58;
 
         if (demoPhaseElapsed <= STEP1_FLIGHT_SEC) {
           const p = demoPhaseElapsed / STEP1_FLIGHT_SEC;
@@ -2100,7 +2309,7 @@ export function ProductionStage1Three({
             demoHoverBucketKey = dstBucket.monthItem.key;
             demoGhostGroup.position.set(
               dstBucket.basePos.x,
-              THREE.MathUtils.lerp(dstY, dstBucket.basePos.y + 0.06, dropU),
+              THREE.MathUtils.lerp(dstY, dstBucket.basePos.y + 0.18, dropU),
               THREE.MathUtils.lerp(dstZ, dstBucket.basePos.z + 0.12, dropU),
             );
             demoGhostGroup.scale.setScalar(THREE.MathUtils.lerp(1.04, 0.26, dropU));
@@ -2143,8 +2352,8 @@ export function ProductionStage1Three({
         const srcOrb = orbEntries[demoOrbIdx];
         const dstBucket = bucketEntries[demoTargetBucketIdx];
         const mouthX = dstBucket.basePos.x;
-        const mouthY = dstBucket.basePos.y + 0.72;
-        const mouthZ = dstBucket.basePos.z + 0.65;
+        const mouthY = dstBucket.basePos.y + 0.96;
+        const mouthZ = dstBucket.basePos.z + 0.58;
         const p = Math.min(1, demoPhaseElapsed / STEP3_POPOUT_SEC);
 
         demoGhostGroup.visible = true;
@@ -2153,7 +2362,7 @@ export function ProductionStage1Three({
           const popU = easeInOutCubic(p / 0.22);
           demoGhostGroup.position.set(
             mouthX,
-            THREE.MathUtils.lerp(dstBucket.basePos.y + 0.08, mouthY + 0.35, popU),
+            THREE.MathUtils.lerp(dstBucket.basePos.y + 0.16, mouthY + 0.35, popU),
             THREE.MathUtils.lerp(dstBucket.basePos.z + 0.15, mouthZ + 0.3, popU),
           );
           demoGhostGroup.scale.setScalar(THREE.MathUtils.lerp(0.32, 1.12, popU));
@@ -2206,8 +2415,8 @@ export function ProductionStage1Three({
           dropRippleMesh.visible = true;
           dropRippleMesh.position.set(
             rb.group.position.x,
-            rb.group.position.y + 0.32 * rb.group.scale.y,
-            rb.group.position.z + 0.16 * rb.group.scale.z,
+            rb.group.position.y + 0.78 * rb.group.scale.y,
+            rb.group.position.z + 0.2 * rb.group.scale.z,
           );
           const rs = (0.72 + easeInOutCubic(rippleP) * 1.25) * rb.group.scale.x;
           dropRippleMesh.scale.setScalar(rs);
@@ -2356,29 +2565,37 @@ export function ProductionStage1Three({
         b.footMat.color.setHex(isFull ? 0xfde68a : isDark ? 0x7dd3fc : 0x0ea5e9);
         b.footMat.emissive.setHex(isFull ? 0xb45309 : 0x0369a1);
 
-        // Dynamic crystal sheen gently rising inside the shallow bowl (including +1 extra demo ball)
+        // Dynamic liquid glow gently rising inside the transparent bucket (including +1 extra demo ball)
         const fillRatio = Math.min(1, visualBallCount / BUCKET_CAPACITY);
-        b.liquidMesh.position.y = THREE.MathUtils.damp(
-          b.liquidMesh.position.y,
-          -0.25 + fillRatio * 0.22,
-          7,
-          dt,
-        );
-        const liquidRadiusScale = 0.78 + fillRatio * 0.28;
-        b.liquidMesh.scale.setScalar(liquidRadiusScale);
-        b.liquidMat.opacity = isInspected
-          ? 0.34
-          : anyBucketInspected
-            ? 0.06
-            : isHovered || b.demoSwellLerp > 0.25
-              ? 0.36
-              : isFull
-                ? 0.32
-                : isActive
-                  ? 0.24
-                  : 0.14;
+        const targetFillY = -0.46 + fillRatio * 1.04;
+        b.liquidTopY = THREE.MathUtils.damp(b.liquidTopY, targetFillY, 7, dt);
+        b.liquidMesh.position.y = b.liquidTopY;
+        const fillT = THREE.MathUtils.clamp((b.liquidTopY + 0.71) / 1.44, 0, 1);
+        const meniscusRadius = 0.70 + fillT * 0.34;
+        b.liquidMesh.scale.setScalar(meniscusRadius);
 
-        // Open crystal bowls stay clean; flush golden crystal seal settles ONLY at 12/12
+        const liquidOp = isInspected
+          ? 0.28
+          : anyBucketInspected
+            ? 0.05
+            : isHovered || b.demoSwellLerp > 0.25
+              ? 0.30
+              : isFull
+                ? 0.26
+                : isActive
+                  ? 0.20
+                  : 0.13;
+        b.liquidMat.opacity = liquidOp;
+        b.liquidMat.color.setHex(isFull ? 0xfbbf24 : 0x38bdf8);
+        b.liquidShellMat.uniforms.uFillY.value = b.liquidTopY;
+        b.liquidShellMat.uniforms.uTime.value = elapsed;
+        b.liquidShellMat.uniforms.uOpacity.value = liquidOp;
+        b.liquidShellMat.uniforms.uColor.value.setHex(isFull ? 0xfbbf24 : 0x38bdf8);
+        b.mouthMat.opacity = anyBucketInspected && !isInspected ? 0.04 : isDark ? 0.16 : 0.08;
+        b.innerRimMat.opacity = anyBucketInspected && !isInspected ? 0.1 : isHovered || isInspected ? 0.54 : 0.34;
+        b.ribMat.opacity = anyBucketInspected && !isInspected ? 0.08 : isDark ? 0.30 : 0.48;
+
+        // Open crystal buckets stay clean; flush golden crystal seal settles ONLY at 12/12
         b.sealBlend = THREE.MathUtils.damp(
           b.sealBlend,
           isFull && !isInspected && !isDemoSwelled ? 1 : 0,
@@ -2387,13 +2604,13 @@ export function ProductionStage1Three({
         );
         b.sealLidGroup.visible = b.sealBlend > 0.02;
         if (b.sealLidGroup.visible) {
-          b.sealLidGroup.position.y = THREE.MathUtils.lerp(0.56, 0.36, b.sealBlend);
+          b.sealLidGroup.position.y = THREE.MathUtils.lerp(1.04, 0.80, b.sealBlend);
           b.sealLidGroup.scale.setScalar(THREE.MathUtils.lerp(0.84, 1.0, b.sealBlend));
           b.sealLidMat.opacity = b.sealBlend * 0.42;
           b.sealRimMat.emissiveIntensity = b.sealBlend * 1.1;
         }
 
-        // Glossy domain pearls resting cleanly along the curved crystal dish floor
+        // Glossy domain pearls resting cleanly inside the transparent bucket bottom
         for (let bi = 0; bi < b.reportBalls.length; bi += 1) {
           const ball = b.reportBalls[bi];
           if (bi < reportCount) {
@@ -2407,11 +2624,11 @@ export function ProductionStage1Three({
               Math.sin(elapsed * 2.2 + bi * 0.85) * (0.014 + emphasized * 0.055);
             const swayX = Math.cos(elapsed * 1.5 + bi * 1.1) * emphasized * 0.055;
             ball.mesh.position.set(
-              ball.baseOffset.x * (1 + emphasized * 0.18) + swayX,
-              ball.baseOffset.y + emphasized * 0.2 + lingerWave,
+              ball.baseOffset.x * (1 + emphasized * 0.16) + swayX,
+              ball.baseOffset.y + emphasized * 0.18 + lingerWave,
               ball.baseOffset.z * (1 + emphasized * 0.12),
             );
-            const ballScale = 1 + emphasized * 0.82;
+            const ballScale = 1 + emphasized * 0.72;
             ball.mesh.scale.setScalar(ballScale);
           } else if (hasExtraDemoBall && bi === reportCount) {
             ball.mesh.visible = true;
@@ -2421,25 +2638,25 @@ export function ProductionStage1Three({
             const lingerWave =
               Math.sin(elapsed * 2.5 + bi * 0.85) * (0.02 + emphasized * 0.065);
             const swayX = Math.cos(elapsed * 1.6 + bi * 1.1) * emphasized * 0.065;
-            const dropLiftY = (1 - demoExtraBallPop) * 0.38;
+            const dropLiftY = (1 - demoExtraBallPop) * 0.52;
             ball.mesh.position.set(
-              ball.baseOffset.x * (1 + emphasized * 0.18) + swayX,
-              ball.baseOffset.y + emphasized * 0.22 + lingerWave + dropLiftY,
+              ball.baseOffset.x * (1 + emphasized * 0.16) + swayX,
+              ball.baseOffset.y + emphasized * 0.2 + lingerWave + dropLiftY,
               ball.baseOffset.z * (1 + emphasized * 0.12),
             );
-            const ballScale = (1 + emphasized * 0.9) * Math.max(0.05, demoExtraBallPop);
+            const ballScale = (1 + emphasized * 0.78) * Math.max(0.05, demoExtraBallPop);
             ball.mesh.scale.setScalar(ballScale);
           } else {
             ball.mesh.visible = false;
           }
         }
 
-        // Update inner label + enlarged existing-report preview pills when hovered/inspected or theme changes
+        // Update inner label + visible report previews inside the transparent bucket
         const isMinimalRimMode = isInspected || isDemoSwelled;
         const summarySig = reportsInBucket
           .map((r) => `${r.domain}:${r.provider}:${r.shortSummary}`)
           .join('|');
-        const sig = `${reportCount}:${isActive ? 1 : 0}:${isHovered ? 1 : 0}:${isMinimalRimMode ? 1 : 0}:${isDark ? 1 : 0}:${isHovered ? summarySig : ''}`;
+        const sig = `${reportCount}:${isActive ? 1 : 0}:${isHovered ? 1 : 0}:${isMinimalRimMode ? 1 : 0}:${isDark ? 1 : 0}:${summarySig}`;
         if (b.cachedSignature !== sig) {
           b.cachedSignature = sig;
           const nextTex = drawBucketLabelCanvas(

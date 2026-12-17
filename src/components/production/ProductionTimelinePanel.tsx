@@ -1,17 +1,11 @@
 import {
   AlertTriangle,
   ArrowLeft,
-  Briefcase,
   Calendar,
   Check,
   ChevronRight,
-  Coins,
-  Heart,
-  Home,
   Minus,
-  Scale,
   ShieldAlert,
-  ShieldPlus,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +18,7 @@ import {
   evaluateDateWindowPassed,
   getFeedbackOutcomeLabel,
 } from '../../utils/dateFeedback';
+import { EventCategoryEmblem } from '../DomainEmblem';
 
 interface ProductionTimelinePanelProps {
   carefulDates: CarefulDateItem[];
@@ -62,22 +57,22 @@ const SEVERITY_META: Record<
 function DomainNodeGlyph({ domain }: { domain: string }) {
   const lower = domain.toLowerCase();
   if (/(career|work|business|retail|profession|job)/.test(lower)) {
-    return <Briefcase className="w-4 h-4 text-sky-400" />;
+    return <EventCategoryEmblem icon="briefcase" className="w-4 h-4 shrink-0" />;
   }
   if (/(finance|money|wealth|invest|budget|income)/.test(lower)) {
-    return <Coins className="w-4 h-4 text-amber-400" />;
+    return <EventCategoryEmblem icon="coins" className="w-4 h-4 shrink-0" />;
   }
   if (/(family|home|domestic|household)/.test(lower)) {
-    return <Home className="w-4 h-4 text-emerald-400" />;
+    return <EventCategoryEmblem icon="layers" className="w-4 h-4 shrink-0" />;
   }
   if (/(love|relationship|romance|marriage|partner)/.test(lower)) {
-    return <Heart className="w-4 h-4 text-rose-400" />;
+    return <EventCategoryEmblem icon="heart" className="w-4 h-4 shrink-0" />;
   }
   if (/(litigation|legal|lawsuit|court|dispute)/.test(lower)) {
-    return <Scale className="w-4 h-4 text-orange-400" />;
+    return <EventCategoryEmblem icon="scales" className="w-4 h-4 shrink-0" />;
   }
   if (/(health|wellness|medical|vitality|body)/.test(lower)) {
-    return <ShieldPlus className="w-4 h-4 text-violet-400" />;
+    return <EventCategoryEmblem icon="shield" className="w-4 h-4 shrink-0" />;
   }
   return <Calendar className="w-4 h-4 text-amber-400" />;
 }
